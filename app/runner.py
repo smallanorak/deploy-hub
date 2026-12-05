@@ -121,17 +121,23 @@ class Runner:
 
             # 3) deploy
             deploy_fn = DISPATCH[service["deploy_type"]]
+            await self._publish_step(deploy_id, "deploy", "running", db.now_iso(), None, "")
             ok, msg = await asyncio.to_thread(deploy_fn, _CtxAdapter(ctx, log, exec_sync))
             db.add_step(deploy_id, "deploy", "success" if ok else "failed",
                         db.now_iso(), db.now_iso(), msg)
+            await self._publish_step(deploy_id, "deploy", "success" if ok else "failed",
+                                     None, db.now_iso(), msg)
             if not ok:
                 raise RuntimeError(msg)
             log(f"[deploy] {msg}")
 
             # 4) healthcheck
+            await self._publish_step(deploy_id, "healthcheck", "running", db.now_iso(), None, "")
             ok, msg = await asyncio.to_thread(wait_health, _CtxAdapter(ctx, log, exec_sync))
             db.add_step(deploy_id, "healthcheck", "success" if ok else "failed",
                          db.now_iso(), db.now_iso(), msg)
+            await self._publish_step(deploy_id, "healthcheck", "success" if ok else "failed",
+                                     None, db.now_iso(), msg)
             if not ok:
                 raise RuntimeError(msg)
 
@@ -141,6 +147,8 @@ class Runner:
                 rotate_dirs(settings.releases_dir / service["name"], keep, log)
             db.add_step(deploy_id, "cleanup", "success", db.now_iso(), db.now_iso(),
                         f"保留最近 {keep} 份")
+            await self._publish_step(deploy_id, "cleanup", "success", None, db.now_iso(),
+                                     f"保留最近 {keep} 份")
 
         except Exception as exc:
             status = "failed"
@@ -160,60 +168,82 @@ class Runner:
     async def _stage(self, deploy_id: str, name: str, log, fn) -> None:
         started = db.now_iso()
         log(f"===== 阶段 {name} 开始 =====")
+        await self._publish_step(deploy_id, name, "running", started, None, "")
         try:
             await asyncio.to_thread(fn)
-            db.add_step(deploy_id, name, "success", started, db.now_iso(), "")
+            finished = db.now_iso()
+            db.add_step(deploy_id, name, "success", started, finished, "")
             log(f"===== 阶段 {name} 成功 =====")
+            await self._publish_step(deploy_id, name, "success", started, finished, "")
         except Exception as exc:
-            db.add_step(deploy_id, name, "failed", started, db.now_iso(), str(exc))
+            finished = db.now_iso()
+            db.add_step(deploy_id, name, "failed", started, finished, str(exc))
             log(f"===== 阶段 {name} 失败: {exc} =====")
+            await self._publish_step(deploy_id, name, "failed", started, finished, str(exc))
             raise
+
+    @staticmethod
+    async def _publish_step(deploy_id: str, name: str, status: str,
+                            started_at: Optional[str], finished_at: Optional[str],
+                            summary: str) -> None:
+        await events.publish(deploy_id, "step", {
+            "name": name, "status": status, "started_at": started_at,
+            "finished_at": finished_at, "summary": summary,
+        })
 
     # ---- 各阶段实现（同步，在线程里跑） ----
 
     def _checkout(self, service: dict, ctx: SimpleNamespace, log,
                   cancel: threading.Event) -> None:
+        """每次发布都从远端拉最新提交，工作区只作为缓存；拉不到或与远端不一致即失败。"""
         git = service.get("git", {}) or {}
         url = git.get("url")
-        mirror = git.get("mirror_url")
+        # 镜像只在配置里显式开启时使用，默认关闭，避免静默构建旧代码
+        mirror = git.get("mirror_url") if git.get("allow_mirror_fallback") else None
         branch = getattr(ctx, "branch", None) or git.get("branch", "main")
         if not url:
             log("[checkout] 未配置 git.url，跳过拉取")
             ctx.repo_dir.mkdir(parents=True, exist_ok=True)
             return
         repo = ctx.repo_dir
-        log(f"[checkout] 使用分支 {branch}")
+        log(f"[checkout] 远端 {url} 分支 {branch}")
 
-        # 拉取前先确认远端存在该分支，不存在立即终止，不进入 clone/build
-        if not self._remote_has_branch(url, branch, log, cancel):
+        # 先问远端最新提交，作为本次发布的唯一依据
+        state, remote_sha = self._remote_probe(url, branch, log, cancel)
+        if state == "nobranch":
             raise RuntimeError(f"远端不存在分支 {branch}，发布已终止")
+        if state == "ok" and remote_sha:
+            log(f"[checkout] 远端最新提交 {remote_sha[:8]}")
+        else:
+            log("[checkout] 无法预读远端提交（网络不可达），仍尝试 fetch，失败即中止")
 
         if not repo.exists():
-            log(f"[checkout] clone {url} (branch {branch}) -> {repo}")
+            log(f"[checkout] 首次拉取，clone {url} (branch {branch}) -> {repo}")
             rc = self._git_retry(f"clone --depth 1 -b {branch} {url} {repo}", log, cancel)
             if rc != 0 and mirror:
                 log(f"[checkout] 主源不可达，改用镜像 {mirror}")
                 rc = self._git_retry(f"clone --depth 1 -b {branch} {mirror} {repo}", log, cancel)
-                if rc == 0:
-                    log("[checkout] 镜像 clone 成功，请确认镜像已同步到最新提交")
             if rc != 0:
                 raise RuntimeError(f"clone 失败：网络不可达或仓库不可访问（分支 {branch}）")
         else:
-            log(f"[checkout] 已存在仓库，fetch + reset --hard (branch {branch})")
-            rc = self._git_retry(f"fetch origin {branch}", log, cancel, cwd=repo)
+            log("[checkout] 工作区仅作为缓存，fetch 后强制对齐远端")
+            rc = self._git_retry(f"fetch --depth 1 origin {branch}", log, cancel, cwd=repo)
             if rc != 0 and mirror:
-                log(f"[checkout] 主源不可达，改用镜像 {mirror}（提交可能落后于主源）")
-                rc = self._git_retry(f"fetch {mirror} {branch}", log, cancel, cwd=repo)
-                if rc == 0:
-                    log("[checkout] 已从镜像拉取，请确认镜像同步状态")
+                log(f"[checkout] 主源不可达，改用镜像 {mirror}")
+                rc = self._git_retry(f"fetch --depth 1 {mirror} {branch}", log, cancel, cwd=repo)
             if rc != 0:
                 raise RuntimeError(f"拉取分支 {branch} 失败：网络不可达或仓库不可访问（详见上方 git 输出）")
-            # 浅克隆/单分支克隆下没有 origin/<branch> 引用，直接落到 FETCH_HEAD
             rc = self._git("reset --hard FETCH_HEAD", log, cancel, cwd=repo)
             if rc == 0:
                 self._git("clean -fdx -e .git", log, cancel, cwd=repo)
-        if rc != 0:
-            raise RuntimeError(f"git checkout 失败 (rc={rc})")
+            if rc != 0:
+                raise RuntimeError(f"git checkout 失败 (rc={rc})")
+
+        actual = self._commit(repo)
+        log(f"[checkout] 当前工作区提交 {actual[:8] if actual else '未知'}")
+        if state == "ok" and remote_sha and actual and actual != remote_sha:
+            raise RuntimeError(
+                f"拉取后提交 {actual[:8]} 与远端最新 {remote_sha[:8]} 不一致，已中止（禁止用旧代码发布）")
 
     def _build(self, service: dict, ctx: SimpleNamespace, log, exec_sync,
                cancel: threading.Event) -> None:
@@ -231,8 +261,8 @@ class Runner:
             raise RuntimeError(f"构建命令失败 (rc={rc})")
 
     @staticmethod
-    def _remote_has_branch(url: str, branch: str, log, cancel: threading.Event) -> bool:
-        """git ls-remote 查远端分支，返回 False 表示远端没有这个分支。"""
+    def _remote_probe(url: str, branch: str, log, cancel: threading.Event):
+        """返回 (状态, 提交号)。状态：ok=读到远端提交；nobranch=远端没有该分支；error=网络不可达。"""
         from .executor import LocalExecutor
         seen: list[str] = []
 
@@ -243,15 +273,17 @@ class Runner:
         try:
             rc = LocalExecutor().run(cmd, Path.cwd(), os.environ, capture, cancel)
         except Exception as exc:  # 网络/认证问题不当成分支不存在
-            log(f"[checkout] 分支预检异常：{exc}")
-            return True
+            log(f"[checkout] 远端提交预读异常：{exc}")
+            return "error", None
         if rc != 0:
-            log("[checkout] 分支预检失败（仓库不可访问或需要认证），交由 clone/fetch 报错")
-            return True
-        exists = any(f"refs/heads/{branch}" in line for line in seen)
-        if not exists:
-            log(f"[checkout] 远端分支列表里没有 {branch}")
-        return exists
+            log("[checkout] 远端提交预读失败（仓库不可访问或需要认证）")
+            return "error", None
+        for line in seen:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].endswith(f"refs/heads/{branch}"):
+                return "ok", parts[0]
+        log(f"[checkout] 远端分支列表里没有 {branch}")
+        return "nobranch", None
 
     @staticmethod
     def _git(cmd: str, log, cancel: threading.Event, cwd: Optional[Path] = None) -> int:

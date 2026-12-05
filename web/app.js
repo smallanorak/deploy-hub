@@ -369,6 +369,7 @@
     streamDeploy(deployId, {
       onLine: appendLog,
       onCommit: function (c) { if (c) appendLog("[commit] " + c); },
+      onStep: function () { refreshActiveDetail(true); },
       onDone: function (info) { finishActive(info.status, info.commit, info.error); },
       onFailed: function (info) { finishActive(info.status || "failed", info.commit, info.error); }
     }).catch(function (e) {
@@ -489,6 +490,7 @@
     switch (name) {
       case "line": handlers.onLine && handlers.onLine(payload); break;
       case "commit": handlers.onCommit && handlers.onCommit(payload); break;
+      case "step": handlers.onStep && handlers.onStep(payload); break;
       case "done": handlers.onDone && handlers.onDone(payload || {}); break;
       case "failed": handlers.onFailed && handlers.onFailed(payload || {}); break;
       default: handlers.onLine && handlers.onLine(payload);
