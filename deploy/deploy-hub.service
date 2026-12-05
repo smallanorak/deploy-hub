@@ -1,0 +1,24 @@
+# deploy-hub 平台自身的 systemd 单元样例
+# 安装：sudo cp deploy/deploy-hub.service /etc/systemd/system/deploy-hub.service
+#       sudo systemctl daemon-reload && sudo systemctl enable --now deploy-hub
+# 路径按实际安装位置调整；密钥放 /opt/deploy-hub/.env（gitignored，不入库）
+
+[Unit]
+Description=deploy-hub lightweight release platform
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/deploy-hub
+EnvironmentFile=/opt/deploy-hub/.env
+ExecStart=/usr/bin/python3 -m uvicorn app.main:app --host 127.0.0.1 --port 9900
+Restart=always
+RestartSec=3
+# 平台子进程会调用 git/mvn/docker/systemctl，保留必要能力
+LimitNOFILE=65535
+# 日志走 journald：journalctl -u deploy-hub -f
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,96 @@
+"""执行器抽象层。
+
+本期只实现 LocalExecutor（本机子进程串行执行）。RemoteSshExecutor 仅预留接口，
+配置 executor: ssh 时会明确报错而不是静默走错。
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Callable, Optional
+
+
+class Executor(ABC):
+    name = "base"
+
+    @abstractmethod
+    def run(self, cmd: str, cwd: Path, env: dict[str, str],
+            on_line: Callable[[str, str], None],
+            cancel: Optional[threading.Event] = None) -> int:
+        """同步执行命令，逐行回调 on_line(stream, line)，返回退出码。"""
+
+
+class LocalExecutor(Executor):
+    name = "local"
+
+    def run(self, cmd: str, cwd: Path, env: dict[str, str],
+            on_line: Callable[[str, str], None],
+            cancel: Optional[threading.Event] = None) -> int:
+        shell = ["cmd", "/c", cmd] if sys.platform.startswith("win") else ["sh", "-c", cmd]
+        merged = {**os.environ, **env}
+        proc = subprocess.Popen(
+            shell,
+            cwd=str(cwd),
+            env=merged,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        reader = threading.Thread(target=self._pump, args=(proc, on_line), daemon=True)
+        reader.start()
+
+        while proc.poll() is None:
+            if cancel is not None and cancel.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                on_line("stderr", "[deploy-hub] 收到取消信号，已终止子进程")
+                return -1
+            cancel.wait(0.3) if cancel else __import__("time").sleep(0.3)
+
+        reader.join(timeout=5)
+        return proc.returncode or 0
+
+    @staticmethod
+    def _pump(proc: subprocess.Popen, on_line: Callable[[str, str], None]) -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            on_line("stdout", line.rstrip("\r\n"))
+
+
+class RemoteSshExecutor(Executor):
+    """预留：SSH 远程执行。本期不实现，配置即报错。"""
+    name = "ssh"
+
+    def __init__(self, host: str, user: str, port: int = 22, key_path: str = "") -> None:
+        self.host, self.user, self.port, self.key_path = host, user, port, key_path
+
+    def run(self, cmd: str, cwd: Path, env: dict[str, str],
+            on_line: Callable[[str, str], None],
+            cancel: Optional[threading.Event] = None) -> int:
+        raise NotImplementedError(
+            "SSH 远程执行本期未实现（接口已预留）。当前请使用 executor: local 同机执行。"
+        )
+
+
+def build_executor(service: dict) -> Executor:
+    kind = (service.get("executor") or "local").lower()
+    if kind == "local":
+        return LocalExecutor()
+    if kind == "ssh":
+        ssh = service.get("ssh", {}) or {}
+        return RemoteSshExecutor(
+            host=ssh.get("host", ""), user=ssh.get("user", ""),
+            port=int(ssh.get("port", 22)), key_path=ssh.get("key_path", ""),
+        )
+    raise ValueError(f"未知 executor: {kind}")

@@ -1,0 +1,86 @@
+"""配置加载：config/services.yaml + config/services.local.yaml 覆盖 + 环境变量。
+
+真实密码/密钥只允许出现在 .env（环境变量）或 services.local.yaml（gitignored），
+本模块负责把它们读进内存，不负责打印。
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv(path: Path) -> None:
+    """极简 .env 加载（不引入 python-dotenv 依赖），只设置尚未存在的环境变量。"""
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key, value)
+
+
+_load_dotenv(BASE_DIR / ".env")
+
+
+class Settings:
+    def __init__(self) -> None:
+        self.config_path = BASE_DIR / "config" / "services.yaml"
+        self.local_path = BASE_DIR / "config" / "services.local.yaml"
+        self.raw = self._load_yaml()
+        server = self.raw.get("server", {}) or {}
+
+        self.host = os.environ.get("DEPLOY_HUB_HOST", server.get("host", "0.0.0.0"))
+        self.port = int(os.environ.get("DEPLOY_HUB_PORT", server.get("port", 9900)))
+        self.token = os.environ.get("DEPLOY_HUB_TOKEN", server.get("token", "")) or ""
+
+        self.data_dir = self._resolve(server.get("data_dir", "./data"))
+        self.workspace_dir = self._resolve(server.get("workspace_dir", "./workspace"))
+        self.releases_dir = self._resolve(server.get("releases_dir", "./releases"))
+        for d in (self.data_dir, self.workspace_dir, self.releases_dir,
+                  self.data_dir / "logs"):
+            d.mkdir(parents=True, exist_ok=True)
+
+    def _resolve(self, p: str) -> Path:
+        path = Path(p)
+        return path if path.is_absolute() else (BASE_DIR / path).resolve()
+
+    def _load_yaml(self) -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        if self.config_path.exists():
+            data = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
+        if self.local_path.exists():
+            local = yaml.safe_load(self.local_path.read_text(encoding="utf-8")) or {}
+            data = _deep_merge(data, local)
+        return data
+
+    @property
+    def services(self) -> list[dict[str, Any]]:
+        return self.raw.get("services", []) or []
+
+    def get_service(self, name: str) -> dict[str, Any] | None:
+        for svc in self.services:
+            if svc.get("name") == name:
+                return svc
+        return None
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+settings = Settings()

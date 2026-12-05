@@ -1,0 +1,127 @@
+"""SQLite 发布记录：deploys 主表 + deploy_steps 步骤表。
+
+日志全文不落库，写 data/logs/<deploy_id>.log；库里只存摘要与状态。
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .settings import settings
+
+_lock = threading.Lock()
+_db_path = settings.data_dir / "deploys.db"
+
+
+def _conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(_db_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with _lock, _conn() as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS deploys (
+                id TEXT PRIMARY KEY,
+                service_name TEXT NOT NULL,
+                trigger TEXT,
+                status TEXT NOT NULL,
+                "commit" TEXT,
+                started_at TEXT,
+                finished_at TEXT,
+                duration_ms INTEGER,
+                error TEXT,
+                log_path TEXT
+            );
+            CREATE TABLE IF NOT EXISTS deploy_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                deploy_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                summary TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_deploys_service ON deploys(service_name);
+            CREATE INDEX IF NOT EXISTS idx_deploys_started ON deploys(started_at DESC);
+            """
+        )
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def log_path(deploy_id: str) -> Path:
+    return settings.data_dir / "logs" / f"{deploy_id}.log"
+
+
+def create_deploy(deploy_id: str, service_name: str, trigger: str) -> None:
+    with _lock, _conn() as c:
+        c.execute(
+            "INSERT INTO deploys(id, service_name, trigger, status, started_at, log_path)"
+            " VALUES(?,?,?,?,?,?)",
+            (deploy_id, service_name, trigger, "running", now_iso(),
+             str(log_path(deploy_id))),
+        )
+
+
+def finish_deploy(deploy_id: str, status: str, commit: str | None,
+                  duration_ms: int | None, error: str | None) -> None:
+    with _lock, _conn() as c:
+        c.execute(
+            'UPDATE deploys SET status=?, "commit"=?, finished_at=?, duration_ms=?, error=?'
+            " WHERE id=?",
+            (status, commit, now_iso(), duration_ms, error, deploy_id),
+        )
+
+
+def add_step(deploy_id: str, name: str, status: str,
+             started_at: str, finished_at: str | None, summary: str) -> None:
+    with _lock, _conn() as c:
+        c.execute(
+            "INSERT INTO deploy_steps(deploy_id, name, status, started_at, finished_at, summary)"
+            " VALUES(?,?,?,?,?,?)",
+            (deploy_id, name, status, started_at, finished_at, summary),
+        )
+
+
+def list_deploys(limit: int = 50, service: str | None = None) -> list[dict[str, Any]]:
+    with _lock, _conn() as c:
+        if service:
+            rows = c.execute(
+                "SELECT * FROM deploys WHERE service_name=? ORDER BY started_at DESC LIMIT ?",
+                (service, limit),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM deploys ORDER BY started_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_deploy(deploy_id: str) -> dict[str, Any] | None:
+    with _lock, _conn() as c:
+        row = c.execute("SELECT * FROM deploys WHERE id=?", (deploy_id,)).fetchone()
+        if row is None:
+            return None
+        data = dict(row)
+        steps = c.execute(
+            "SELECT * FROM deploy_steps WHERE deploy_id=? ORDER BY id", (deploy_id,)
+        ).fetchall()
+        data["steps"] = [dict(s) for s in steps]
+        return data
+
+
+def last_deploy(service_name: str) -> dict[str, Any] | None:
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT * FROM deploys WHERE service_name=? ORDER BY started_at DESC LIMIT 1",
+            (service_name,),
+        ).fetchone()
+        return dict(row) if row else None

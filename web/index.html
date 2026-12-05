@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>deploy-hub · 轻量发布平台</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo">▲</span>
+      <span class="brand-name">deploy-hub</span>
+      <span class="brand-version" id="meta-version"></span>
+    </div>
+    <div class="topbar-status">
+      <span class="engine" title="引擎状态">
+        <span class="dot" id="engine-dot"></span>
+        <span id="engine-text">加载中…</span>
+      </span>
+      <span class="current-deploy" id="current-deploy-wrap" hidden>
+        当前发布：<code id="current-deploy-id"></code>
+      </span>
+      <div class="token-box" id="token-box" hidden>
+        <label for="token-input">访问令牌</label>
+        <input type="password" id="token-input" placeholder="Bearer 令牌" autocomplete="off" />
+        <button type="button" id="token-save" class="btn btn-small">保存</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 服务卡片列表 -->
+    <section class="section">
+      <div class="section-head">
+        <h2>服务列表</h2>
+        <button type="button" id="refresh-services" class="btn btn-ghost">刷新</button>
+      </div>
+      <div class="grid" id="services-grid">
+        <p class="empty-hint">正在加载服务…</p>
+      </div>
+    </section>
+
+    <!-- 进行中的发布（实时日志） -->
+    <section class="section" id="active-section" hidden>
+      <div class="section-head">
+        <h2>发布进行中</h2>
+        <div class="section-actions">
+          <label class="autoscroll-toggle">
+            <input type="checkbox" id="autoscroll-toggle" checked /> 自动滚动
+          </label>
+          <button type="button" id="cancel-deploy" class="btn btn-danger">取消发布</button>
+          <button type="button" id="close-active" class="btn btn-ghost">收起</button>
+        </div>
+      </div>
+      <div class="active-banner" id="active-banner" hidden></div>
+      <div class="active-meta" id="active-meta"></div>
+      <div class="steps" id="active-steps"></div>
+      <div class="log-panel">
+        <pre id="active-log" class="log-body"></pre>
+      </div>
+    </section>
+
+    <!-- 历史记录 -->
+    <section class="section">
+      <div class="section-head">
+        <h2>发布历史</h2>
+        <div class="section-actions">
+          <select id="history-service-filter" class="select">
+            <option value="">全部服务</option>
+          </select>
+          <button type="button" id="refresh-history" class="btn btn-ghost">刷新</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="table" id="history-table">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>服务</th>
+              <th>触发人</th>
+              <th>状态</th>
+              <th>Commit</th>
+              <th>耗时</th>
+              <th>错误摘要</th>
+            </tr>
+          </thead>
+          <tbody id="history-body">
+            <tr><td colspan="7" class="empty-hint">正在加载…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- 发布原因弹窗 -->
+  <div class="modal-mask" id="reason-modal" hidden>
+    <div class="modal">
+      <h3 id="reason-title">触发发布</h3>
+      <p class="modal-sub" id="reason-sub"></p>
+      <label for="reason-input">发布原因</label>
+      <textarea id="reason-input" rows="3" placeholder="手动触发"></textarea>
+      <div class="modal-actions">
+        <button type="button" id="reason-cancel" class="btn btn-ghost">取消</button>
+        <button type="button" id="reason-confirm" class="btn btn-primary">确认发布</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 历史详情抽屉 -->
+  <div class="drawer-mask" id="detail-drawer" hidden>
+    <aside class="drawer">
+      <div class="drawer-head">
+        <h3 id="detail-title">发布详情</h3>
+        <button type="button" id="detail-close" class="btn btn-ghost">关闭</button>
+      </div>
+      <div class="drawer-meta" id="detail-meta"></div>
+      <div class="tabs">
+        <button type="button" class="tab active" data-tab="steps">步骤</button>
+        <button type="button" class="tab" data-tab="log">日志</button>
+      </div>
+      <div class="drawer-body">
+        <div id="tab-steps" class="tab-pane"></div>
+        <pre id="tab-log" class="log-body tab-pane" hidden></pre>
+      </div>
+    </aside>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

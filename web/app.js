@@ -1,0 +1,611 @@
+/* deploy-hub 前端：原生 HTML + ES 普通脚本，无框架 / 无构建 / 无 CDN。 */
+(function () {
+  "use strict";
+
+  // ---------- 常量与状态 ----------
+  var TOKEN_KEY = "dh_token";
+  var STATUS_META = {
+    success:    { label: "成功",  cls: "st-success" },
+    failed:     { label: "失败",  cls: "st-failed" },
+    running:    { label: "进行中", cls: "st-running" },
+    pending:    { label: "排队中", cls: "st-pending" },
+    cancelled:  { label: "已取消", cls: "st-cancelled" }
+  };
+  var TYPE_META = {
+    jar:    { label: "jar",    cls: "type-jar" },
+    docker: { label: "docker", cls: "type-docker" },
+    static: { label: "static", cls: "type-static" }
+  };
+  var STEP_ORDER = ["checkout", "build", "deploy", "healthcheck", "cleanup"];
+
+  var state = {
+    meta: null,
+    services: [],
+    active: null,          // { deployId, serviceName, esReader, pollTimer, done }
+    detailTab: "steps",
+    pendingService: null
+  };
+
+  // ---------- DOM 引用 ----------
+  function $(id) { return document.getElementById(id); }
+  var els = {
+    version: $("meta-version"),
+    engineDot: $("engine-dot"),
+    engineText: $("engine-text"),
+    currentDeployWrap: $("current-deploy-wrap"),
+    currentDeployId: $("current-deploy-id"),
+    tokenBox: $("token-box"),
+    tokenInput: $("token-input"),
+    tokenSave: $("token-save"),
+
+    servicesGrid: $("services-grid"),
+    refreshServices: $("refresh-services"),
+
+    activeSection: $("active-section"),
+    autoscrollToggle: $("autoscroll-toggle"),
+    cancelDeploy: $("cancel-deploy"),
+    closeActive: $("close-active"),
+    activeBanner: $("active-banner"),
+    activeMeta: $("active-meta"),
+    activeSteps: $("active-steps"),
+    activeLog: $("active-log"),
+
+    historyBody: $("history-body"),
+    historyFilter: $("history-service-filter"),
+    refreshHistory: $("refresh-history"),
+
+    reasonModal: $("reason-modal"),
+    reasonTitle: $("reason-title"),
+    reasonSub: $("reason-sub"),
+    reasonInput: $("reason-input"),
+    reasonCancel: $("reason-cancel"),
+    reasonConfirm: $("reason-confirm"),
+
+    detailDrawer: $("detail-drawer"),
+    detailClose: $("detail-close"),
+    detailTitle: $("detail-title"),
+    detailMeta: $("detail-meta"),
+    tabSteps: $("tab-steps"),
+    tabLog: $("tab-log"),
+
+    toast: $("toast")
+  };
+
+  // ---------- 工具 ----------
+  function getToken() { return localStorage.getItem(TOKEN_KEY) || ""; }
+  function setToken(t) {
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  }
+  function authHeaders() {
+    var h = { "Content-Type": "application/json" };
+    var t = getToken();
+    if (t) h["Authorization"] = "Bearer " + t;
+    return h;
+  }
+
+  function esc(s) {
+    if (s === null || s === undefined) return "";
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function shortCommit(c) { return c ? String(c).slice(0, 8) : "—"; }
+
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    var p = function (n) { return n < 10 ? "0" + n : "" + n; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+      " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+
+  function fmtDuration(ms) {
+    if (ms === null || ms === undefined) return "—";
+    if (ms < 1000) return ms + " ms";
+    var s = ms / 1000;
+    if (s < 60) return s.toFixed(1) + " s";
+    var m = Math.floor(s / 60);
+    return m + " 分 " + Math.round(s % 60) + " 秒";
+  }
+
+  function statusBadge(status) {
+    var m = STATUS_META[status] || { label: status || "未知", cls: "st-pending" };
+    return '<span class="badge ' + m.cls + '">' + esc(m.label) + "</span>";
+  }
+
+  function typeBadge(type) {
+    var m = TYPE_META[type] || { label: type || "—", cls: "type-static" };
+    return '<span class="badge type ' + m.cls + '">' + esc(m.label) + "</span>";
+  }
+
+  var toastTimer = null;
+  function toast(msg, kind) {
+    els.toast.textContent = msg;
+    els.toast.className = "toast show " + (kind || "info");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      els.toast.className = "toast";
+    }, 3200);
+  }
+
+  // ---------- API ----------
+  async function apiFetch(method, url, body) {
+    var opts = { method: method, headers: authHeaders() };
+    if (body !== undefined) opts.body = JSON.stringify(body);
+    var resp = await fetch(url, opts);
+    if (resp.status === 401) {
+      throw new Error("鉴权失败：令牌无效或缺失");
+    }
+    var text = await resp.text();
+    var data = null;
+    if (text) { try { data = JSON.parse(text); } catch (e) { data = text; } }
+    if (!resp.ok) {
+      var detail = (data && data.detail) ? data.detail : ("HTTP " + resp.status);
+      var err = new Error(detail);
+      err.status = resp.status;
+      err.body = data;
+      throw err;
+    }
+    return data;
+  }
+
+  // ---------- 顶部元信息 ----------
+  async function loadMeta() {
+    try {
+      var meta = await apiFetch("GET", "/api/meta");
+      state.meta = meta;
+      els.version.textContent = "v" + (meta.version || "");
+      var running = meta.engine_status === "running";
+      els.engineDot.className = "dot " + (running ? "dot-running" : "dot-idle");
+      els.engineText.textContent = running ? "引擎运行中" : "引擎空闲";
+      if (meta.current_deploy_id) {
+        els.currentDeployWrap.hidden = false;
+        els.currentDeployId.textContent = meta.current_deploy_id;
+      } else {
+        els.currentDeployWrap.hidden = true;
+      }
+      els.tokenBox.hidden = !meta.auth_enabled;
+      if (meta.auth_enabled) els.tokenInput.value = getToken();
+    } catch (e) {
+      els.engineText.textContent = "无法连接";
+      toast(e.message, "error");
+    }
+  }
+
+  // ---------- 服务列表 ----------
+  async function loadServices() {
+    try {
+      var list = await apiFetch("GET", "/api/services");
+      state.services = list || [];
+      renderServices();
+      renderFilter();
+    } catch (e) {
+      els.servicesGrid.innerHTML = '<p class="empty-hint">加载失败：' + esc(e.message) + "</p>";
+    }
+  }
+
+  function renderFilter() {
+    var cur = els.historyFilter.value;
+    els.historyFilter.innerHTML = '<option value="">全部服务</option>';
+    state.services.forEach(function (s) {
+      var opt = document.createElement("option");
+      opt.value = s.name;
+      opt.textContent = s.name;
+      els.historyFilter.appendChild(opt);
+    });
+    if (cur) els.historyFilter.value = cur;
+  }
+
+  function renderServices() {
+    if (!state.services.length) {
+      els.servicesGrid.innerHTML = '<p class="empty-hint">暂无服务配置</p>';
+      return;
+    }
+    els.servicesGrid.innerHTML = "";
+    state.services.forEach(function (svc) {
+      var card = document.createElement("div");
+      card.className = "card" + (svc.enabled === false ? " disabled" : "");
+
+      var last = svc.last_deploy;
+      var lastHtml = last
+        ? statusBadge(last.status) +
+          '<span class="muted"> ' + esc(fmtTime(last.finished_at)) + "</span>"
+        : '<span class="muted">尚未发布</span>';
+
+      card.innerHTML =
+        '<div class="card-head">' +
+          '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
+          typeBadge(svc.deploy_type) +
+        "</div>" +
+        '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
+        '<div class="card-meta">' +
+          '<span>端口：<b>' + esc(svc.port != null ? svc.port : "—") + "</b></span>" +
+          '<span>分支：<b>' + esc(svc.branch || "—") + "</b></span>" +
+          '<span>保留：<b>' + esc(svc.keep_count != null ? svc.keep_count : "—") + " 份</b></span>" +
+        "</div>" +
+        '<div class="card-last">最近发布：' + lastHtml + "</div>" +
+        '<div class="card-actions">' +
+          '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>' +
+          '<button type="button" class="btn btn-ghost btn-config" data-name="' + esc(svc.name) + '">查看配置</button>' +
+        "</div>" +
+        '<div class="card-config" hidden></div>';
+
+      card.querySelector(".btn-deploy").addEventListener("click", function () {
+        openReasonModal(svc);
+      });
+      card.querySelector(".btn-config").addEventListener("click", function () {
+        toggleConfig(card, svc.name);
+      });
+      els.servicesGrid.appendChild(card);
+    });
+  }
+
+  async function toggleConfig(card, name) {
+    var box = card.querySelector(".card-config");
+    if (!box.hidden) { box.hidden = true; return; }
+    box.hidden = false;
+    box.textContent = "加载中…";
+    try {
+      var cfg = await apiFetch("GET", "/api/services/" + encodeURIComponent(name));
+      box.textContent = JSON.stringify(cfg, null, 2);
+    } catch (e) {
+      box.textContent = "加载失败：" + e.message;
+    }
+  }
+
+  // ---------- 发布原因弹窗 ----------
+  function openReasonModal(svc) {
+    state.pendingService = svc;
+    els.reasonTitle.textContent = "触发发布 · " + svc.name;
+    els.reasonSub.textContent = svc.description || "";
+    els.reasonInput.value = "手动触发";
+    els.reasonModal.hidden = false;
+    els.reasonInput.focus();
+  }
+  function closeReasonModal() {
+    els.reasonModal.hidden = true;
+    state.pendingService = null;
+  }
+
+  async function confirmDeploy() {
+    var svc = state.pendingService;
+    if (!svc) return;
+    var reason = els.reasonInput.value.trim() || "手动触发";
+    els.reasonConfirm.disabled = true;
+    try {
+      var res = await apiFetch("POST",
+        "/api/services/" + encodeURIComponent(svc.name) + "/deploy",
+        { reason: reason });
+      closeReasonModal();
+      toast("发布已提交：" + res.deploy_id, "success");
+      openActivePanel(res.deploy_id, svc.name);
+    } catch (e) {
+      if (e.status === 409) {
+        toast("冲突：" + e.message, "error");
+      } else {
+        toast("发布失败：" + e.message, "error");
+      }
+    } finally {
+      els.reasonConfirm.disabled = false;
+    }
+  }
+
+  // ---------- 进行中面板（实时日志 + 步骤） ----------
+  async function openActivePanel(deployId, serviceName) {
+    if (state.active) closeActivePanel(false);
+    state.active = { deployId: deployId, serviceName: serviceName, done: false };
+
+    els.activeSection.hidden = false;
+    els.activeBanner.hidden = true;
+    els.activeBanner.className = "active-banner";
+    els.activeLog.textContent = "";
+    els.activeMeta.innerHTML = "";
+    els.activeSteps.innerHTML = "";
+    els.cancelDeploy.disabled = false;
+
+    // 回填已有日志（避免订阅前的事件丢失）
+    try {
+      var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId) + "/log");
+      appendLog(typeof log === "string" ? log : "");
+    } catch (e) { /* 日志可能尚未生成 */ }
+
+    // 拉取详情并渲染步骤
+    await refreshActiveDetail();
+
+    // 轮询步骤与状态（步骤事件不落 SSE，靠详情接口刷新）
+    state.active.pollTimer = setInterval(refreshActiveDetail, 3000);
+
+    // 订阅 SSE（fetch + ReadableStream，便于携带 Authorization 头）
+    streamDeploy(deployId, {
+      onLine: appendLog,
+      onCommit: function (c) { if (c) appendLog("[commit] " + c); },
+      onDone: function (info) { finishActive(info.status, info.commit, info.error); },
+      onFailed: function (info) { finishActive(info.status || "failed", info.commit, info.error); }
+    }).catch(function (e) {
+      appendLog("[stream] 日志流中断：" + e.message);
+    });
+
+    els.activeSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  async function refreshActiveDetail() {
+    if (!state.active || state.active.done) return;
+    try {
+      var d = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(state.active.deployId));
+      renderActiveMeta(d);
+      renderSteps(els.activeSteps, d.steps || []);
+      if (d.status === "success" || d.status === "failed" || d.status === "cancelled") {
+        finishActive(d.status, d.commit, d.error);
+      }
+    } catch (e) { /* 忽略轮询瞬时错误 */ }
+  }
+
+  function renderActiveMeta(d) {
+    els.activeMeta.innerHTML =
+      '<span>发布 ID：<code>' + esc(d.id) + "</code></span>" +
+      '<span>服务：<b>' + esc(d.service_name) + "</b></span>" +
+      '<span>触发：' + esc(d.trigger || "—") + "</span>" +
+      '<span>状态：' + statusBadge(d.status) + "</span>" +
+      '<span>耗时：' + esc(fmtDuration(d.duration_ms)) + "</span>";
+  }
+
+  function finishActive(status, commit, error) {
+    if (!state.active || state.active.done) return;
+    state.active.done = true;
+    if (state.active.pollTimer) { clearInterval(state.active.pollTimer); state.active.pollTimer = null; }
+
+    var banner = els.activeBanner;
+    banner.hidden = false;
+    if (status === "success") {
+      banner.className = "active-banner banner-success";
+      banner.textContent = "✓ 发布成功" + (commit ? " · commit " + shortCommit(commit) : "");
+    } else if (status === "cancelled") {
+      banner.className = "active-banner banner-cancelled";
+      banner.textContent = "✕ 发布已取消";
+    } else {
+      banner.className = "active-banner banner-failed";
+      banner.textContent = "✕ 发布失败" + (error ? "：" + error : "");
+    }
+    els.cancelDeploy.disabled = true;
+    refreshActiveDetail();
+    loadMeta();
+    loadServices();
+    loadHistory();
+  }
+
+  function closeActivePanel(refresh) {
+    if (state.active) {
+      if (state.active.pollTimer) clearInterval(state.active.pollTimer);
+      state.active = null;
+    }
+    els.activeSection.hidden = true;
+    if (refresh !== false) { loadMeta(); loadServices(); loadHistory(); }
+  }
+
+  function appendLog(text) {
+    if (!text) return;
+    var lines = String(text).split("\n");
+    lines.forEach(function (ln) {
+      if (ln === "") return;
+      var div = document.createElement("div");
+      div.className = "log-line";
+      div.textContent = ln;
+      els.activeLog.appendChild(div);
+    });
+    autoScroll(els.activeLog);
+  }
+
+  function autoScroll(panel) {
+    if (!els.autoscrollToggle.checked) return;
+    panel.scrollTop = panel.scrollHeight;
+  }
+
+  // SSE 解析（fetch 流式读取，兼容 Authorization 头）
+  async function streamDeploy(deployId, handlers) {
+    var resp = await fetch("/api/deploys/" + encodeURIComponent(deployId) + "/stream", {
+      headers: authHeaders()
+    });
+    if (!resp.ok) throw new Error("日志流请求失败 HTTP " + resp.status);
+    var reader = resp.body.getReader();
+    var decoder = new TextDecoder();
+    var buffer = "";
+    var eventName = "message";
+
+    while (true) {
+      var chunk = await reader.read();
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      var sep;
+      while ((sep = buffer.indexOf("\n\n")) >= 0) {
+        var block = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        var dataLines = [];
+        block.split("\n").forEach(function (line) {
+          if (line.indexOf("event:") === 0) eventName = line.slice(6).trim();
+          else if (line.indexOf("data:") === 0) dataLines.push(line.slice(5).trim());
+        });
+        var raw = dataLines.join("\n");
+        var payload = raw;
+        try { payload = JSON.parse(raw); } catch (e) { /* 非 JSON，按字符串 */ }
+        dispatchEvent(eventName, payload, handlers);
+        eventName = "message";
+      }
+    }
+  }
+
+  function dispatchEvent(name, payload, handlers) {
+    switch (name) {
+      case "line": handlers.onLine && handlers.onLine(payload); break;
+      case "commit": handlers.onCommit && handlers.onCommit(payload); break;
+      case "done": handlers.onDone && handlers.onDone(payload || {}); break;
+      case "failed": handlers.onFailed && handlers.onFailed(payload || {}); break;
+      default: handlers.onLine && handlers.onLine(payload);
+    }
+  }
+
+  async function cancelActive() {
+    if (!state.active) return;
+    if (!confirm("确定取消当前发布 " + state.active.deployId + " 吗？")) return;
+    try {
+      await apiFetch("POST", "/api/deploys/" + encodeURIComponent(state.active.deployId) + "/cancel");
+      toast("取消指令已发送", "success");
+    } catch (e) {
+      toast("取消失败：" + e.message, "error");
+    }
+  }
+
+  // ---------- 历史记录 ----------
+  async function loadHistory() {
+    var svc = els.historyFilter.value;
+    var url = "/api/deploys?limit=50" + (svc ? "&service=" + encodeURIComponent(svc) : "");
+    try {
+      var list = await apiFetch("GET", url);
+      renderHistory(list || []);
+    } catch (e) {
+      els.historyBody.innerHTML = '<tr><td colspan="7" class="empty-hint">加载失败：' + esc(e.message) + "</td></tr>";
+    }
+  }
+
+  function renderHistory(list) {
+    if (!list.length) {
+      els.historyBody.innerHTML = '<tr><td colspan="7" class="empty-hint">暂无发布记录</td></tr>';
+      return;
+    }
+    els.historyBody.innerHTML = "";
+    list.forEach(function (d) {
+      var tr = document.createElement("tr");
+      tr.className = "history-row";
+      tr.innerHTML =
+        "<td>" + esc(fmtTime(d.started_at)) + "</td>" +
+        "<td><b>" + esc(d.service_name) + "</b></td>" +
+        "<td>" + esc(d.trigger || "—") + "</td>" +
+        "<td>" + statusBadge(d.status) + "</td>" +
+        "<td><code>" + esc(shortCommit(d.commit)) + "</code></td>" +
+        "<td>" + esc(fmtDuration(d.duration_ms)) + "</td>" +
+        '<td class="err-cell">' + esc(d.error || "") + "</td>";
+      tr.addEventListener("click", function () { openDetail(d.id); });
+      els.historyBody.appendChild(tr);
+    });
+  }
+
+  // ---------- 详情抽屉 ----------
+  async function openDetail(deployId) {
+    els.detailDrawer.hidden = false;
+    els.detailTitle.textContent = "发布详情";
+    els.detailMeta.innerHTML = "加载中…";
+    els.tabSteps.innerHTML = "";
+    els.tabLog.textContent = "";
+    try {
+      var d = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId));
+      els.detailTitle.textContent = "发布 · " + d.service_name;
+      els.detailMeta.innerHTML =
+        '<span>ID：<code>' + esc(d.id) + "</code></span>" +
+        '<span>触发：' + esc(d.trigger || "—") + "</span>" +
+        "<span>" + statusBadge(d.status) + "</span>" +
+        '<span>Commit：<code>' + esc(shortCommit(d.commit)) + "</code></span>" +
+        '<span>耗时：' + esc(fmtDuration(d.duration_ms)) + "</span>" +
+        '<span>开始：' + esc(fmtTime(d.started_at)) + "</span>" +
+        '<span>结束：' + esc(fmtTime(d.finished_at)) + "</span>" +
+        (d.error ? '<span class="err-cell">错误：' + esc(d.error) + "</span>" : "");
+      renderSteps(els.tabSteps, d.steps || []);
+      // 日志
+      try {
+        var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId) + "/log");
+        els.tabLog.textContent = typeof log === "string" ? log : JSON.stringify(log, null, 2);
+      } catch (e) {
+        els.tabLog.textContent = "日志不存在：" + e.message;
+      }
+    } catch (e) {
+      els.detailMeta.innerHTML = "加载失败：" + esc(e.message);
+    }
+  }
+
+  function renderSteps(container, steps) {
+    var byName = {};
+    steps.forEach(function (s) { byName[s.name] = s; });
+    container.innerHTML = "";
+
+    var names = STEP_ORDER.slice();
+    Object.keys(byName).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
+
+    names.forEach(function (name) {
+      var s = byName[name];
+      var row = document.createElement("div");
+      row.className = "step";
+      var status = s ? s.status : "pending";
+      var label = (s && s.summary) ? s.summary : "";
+      row.innerHTML =
+        '<div class="step-head">' +
+          '<span class="step-dot ' + esc(status) + '"></span>' +
+          '<b>' + esc(name) + "</b>" +
+          "<span>" + statusBadge(status) + "</span>" +
+        "</div>" +
+        (label ? '<div class="step-summary">' + esc(label) + "</div>" : "") +
+        '<div class="step-time muted">' +
+          (s ? esc(fmtTime(s.started_at)) + " → " + esc(fmtTime(s.finished_at)) : "未执行") +
+        "</div>";
+      container.appendChild(row);
+    });
+  }
+
+  // ---------- 事件绑定 ----------
+  function bindEvents() {
+    els.refreshServices.addEventListener("click", function () { loadServices(); });
+    els.refreshHistory.addEventListener("click", function () { loadHistory(); });
+    els.historyFilter.addEventListener("change", function () { loadHistory(); });
+
+    els.tokenSave.addEventListener("click", function () {
+      setToken(els.tokenInput.value.trim());
+      toast("令牌已保存", "success");
+      loadMeta(); loadServices(); loadHistory();
+    });
+
+    els.reasonCancel.addEventListener("click", closeReasonModal);
+    els.reasonConfirm.addEventListener("click", confirmDeploy);
+    els.reasonModal.addEventListener("click", function (e) {
+      if (e.target === els.reasonModal) closeReasonModal();
+    });
+
+    els.closeActive.addEventListener("click", function () { closeActivePanel(true); });
+    els.cancelDeploy.addEventListener("click", cancelActive);
+
+    els.detailClose.addEventListener("click", function () { els.detailDrawer.hidden = true; });
+    els.detailDrawer.addEventListener("click", function (e) {
+      if (e.target === els.detailDrawer) els.detailDrawer.hidden = true;
+    });
+
+    document.querySelectorAll(".tab").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        document.querySelectorAll(".tab").forEach(function (b) { b.classList.remove("active"); });
+        btn.classList.add("active");
+        var tab = btn.dataset.tab;
+        els.tabSteps.hidden = tab !== "steps";
+        els.tabLog.hidden = tab !== "log";
+      });
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        closeReasonModal();
+        els.detailDrawer.hidden = true;
+      }
+    });
+  }
+
+  // ---------- 启动 ----------
+  async function init() {
+    bindEvents();
+    await loadMeta();
+    await loadServices();
+    await loadHistory();
+    // 若后端已有进行中的任务，自动展开实时面板
+    if (state.meta && state.meta.current_deploy_id) {
+      openActivePanel(state.meta.current_deploy_id, "");
+    }
+  }
+
+  init();
+})();

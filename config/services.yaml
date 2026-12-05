@@ -1,0 +1,134 @@
+# deploy-hub 服务清单（示例模板）
+#
+# 说明：
+# - 本文件是可入库的模板，禁止写真实密码/密钥；真实环境复制为 config/services.local.yaml
+#   （已 gitignore）后覆盖，平台启动时优先加载 local 文件。
+# - deploy_type 支持三种：jar（裸跑）、docker（容器编排）、static（静态托管）。
+# - 平台与目标服务同机执行；executor 默认 local（子进程本机执行），ssh 远程接口已预留但本期不启用。
+
+server:
+  host: 0.0.0.0
+  port: 9900
+  # 访问令牌，留空不鉴权；生产用环境变量 DEPLOY_HUB_TOKEN 覆盖，不要写在这里
+  token: ""
+  # 相对路径相对于 deploy-hub 工程根目录；Linux 生产建议改成绝对路径
+  data_dir: ./data
+  workspace_dir: ./workspace      # git clone 代码的根目录
+  releases_dir: ./releases        # 版本产物保留根目录（轮转清理依据）
+
+services:
+  # ---------- 1. faq-platform：Spring Boot jar + systemd 裸跑 ----------
+  - name: faq-platform
+    description: "多租户 FAQ 知识库（Spring Boot 3.3.5 / JDK17，jar 裸跑 systemd）"
+    enabled: true
+    executor: local
+    git:
+      url: https://github.com/smallanorak/faq-platform.git
+      branch: main
+    deploy_type: jar
+    port: 8080
+    keep_count: 3
+    build:
+      workdir: .
+      skip: false
+      command: "mvn -B -q -pl faq-platform-server -am clean package -DskipTests"
+      artifact: "faq-platform-server/target/faq-platform-server.jar"
+    jar:
+      runtime: systemd            # systemd | nohup | none
+      service_name: faq-platform
+      install_dir: /opt/faq-platform
+      # systemd 形态：平台只负责把新 jar 放到 install_dir/app.jar 并 systemctl restart；
+      # 数据库密码等敏感项由 /etc/faq-platform/env 提供，不进本文件。
+      env_file: /etc/faq-platform/env
+      java_opts: "-Xms512m -Xmx1024m"
+    healthcheck:
+      url: "http://127.0.0.1:8080/actuator/health"
+      expect_status: 200
+      interval_sec: 5
+      timeout_sec: 90
+
+  # ---------- 2. liteerp：Spring Boot jar + systemd 裸跑 ----------
+  - name: liteerp
+    description: "开源 ERP（Spring Boot 3.3.5 / JDK17，jar 裸跑 systemd）"
+    enabled: true
+    executor: local
+    git:
+      url: https://github.com/smallanorak/liteerp.git
+      branch: main
+    deploy_type: jar
+    port: 8080
+    keep_count: 3
+    build:
+      workdir: .
+      skip: false
+      command: "mvn -B -DskipTests clean package"
+      artifact: "lite-erp-server/target/lite-erp.jar"
+    jar:
+      runtime: systemd
+      service_name: lite-erp
+      install_dir: /opt/lite-erp
+      env_file: /etc/lite-erp/env
+      java_opts: "-Xms512m -Xmx1024m"
+    healthcheck:
+      url: "http://127.0.0.1:8080/"
+      expect_status: [200, 302, 401]
+      interval_sec: 5
+      timeout_sec: 90
+
+  # ---------- 3. xiushenji：纯静态 H5，nginx 托管 ----------
+  - name: xiushenji
+    description: "修身记 H5（纯静态，nginx 出站托管，无需后端）"
+    enabled: true
+    executor: local
+    git:
+      url: https://github.com/smallanorak/xiushenji.git
+      branch: main
+    deploy_type: static
+    port: 80
+    keep_count: 5
+    build:
+      workdir: .
+      skip: true                  # 纯静态无需构建
+      command: ""
+    static:
+      # 发布时把 include 匹配的文件从仓库拷贝到版本目录，再切换到 web_root
+      source_dir: "."
+      include:
+        - "index.html"
+        - "core-*.js"
+        - "store-db.js"
+        - "constants-*.js"
+        - "xiushenji-demo.html"
+      web_root: /var/www/xiushenji
+    healthcheck:
+      url: "http://127.0.0.1/"
+      expect_status: [200, 301, 302]
+      interval_sec: 3
+      timeout_sec: 20
+
+  # ---------- 4. docker 形态示例（模板，默认禁用；需要容器编排时打开） ----------
+  - name: example-docker
+    description: "Docker Compose 形态示例（模板，默认禁用）"
+    enabled: false
+    executor: local
+    git:
+      url: https://example.com/your/repo.git
+      branch: main
+    deploy_type: docker
+    port: 8080
+    keep_count: 3
+    build:
+      workdir: .
+      skip: true
+      command: ""
+    docker:
+      compose_file: deploy/docker-compose.yml
+      project: example
+      up_command: "docker compose -f deploy/docker-compose.yml up -d --build"
+      # 轮转清理时按这些镜像名前缀保留最近 N 个标签
+      image_patterns: ["example/server:*"]
+    healthcheck:
+      url: "http://127.0.0.1:8080/"
+      expect_status: 200
+      interval_sec: 5
+      timeout_sec: 90
