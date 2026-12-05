@@ -38,7 +38,8 @@ def deploy_jar(ctx: DeployCtx) -> tuple[bool, str]:
     if not artifact.exists():
         return False, f"构建产物不存在: {artifact}"
 
-    # 1) 落版本目录
+    # 1) 落版本目录（version_dir 由平台按需创建，jar 形态不经过 static 的 mkdir）
+    ctx.version_dir.mkdir(parents=True, exist_ok=True)
     staged = ctx.version_dir / "app.jar"
     shutil.copy2(artifact, staged)
     ctx.log(f"[jar] 已暂存 {artifact.name} -> {staged}")
