@@ -178,6 +178,11 @@ class Runner:
             return
         repo = ctx.repo_dir
         log(f"[checkout] 使用分支 {branch}")
+
+        # 拉取前先确认远端存在该分支，不存在立即终止，不进入 clone/build
+        if not self._remote_has_branch(url, branch, log, cancel):
+            raise RuntimeError(f"远端不存在分支 {branch}，发布已终止")
+
         if not repo.exists():
             log(f"[checkout] clone {url} (branch {branch}) -> {repo}")
             rc = self._git(f"clone --depth 1 -b {branch} {url} {repo}", log, cancel)
@@ -209,6 +214,29 @@ class Runner:
         rc = exec_sync(cmd, cwd=workdir)
         if rc != 0:
             raise RuntimeError(f"构建命令失败 (rc={rc})")
+
+    @staticmethod
+    def _remote_has_branch(url: str, branch: str, log, cancel: threading.Event) -> bool:
+        """git ls-remote 查远端分支，返回 False 表示远端没有这个分支。"""
+        from .executor import LocalExecutor
+        seen: list[str] = []
+
+        def capture(stream: str, line: str) -> None:
+            seen.append(line)
+
+        cmd = f"git ls-remote --heads {url} refs/heads/{branch}"
+        try:
+            rc = LocalExecutor().run(cmd, Path.cwd(), os.environ, capture, cancel)
+        except Exception as exc:  # 网络/认证问题不当成分支不存在
+            log(f"[checkout] 分支预检异常：{exc}")
+            return True
+        if rc != 0:
+            log("[checkout] 分支预检失败（仓库不可访问或需要认证），交由 clone/fetch 报错")
+            return True
+        exists = any(f"refs/heads/{branch}" in line for line in seen)
+        if not exists:
+            log(f"[checkout] 远端分支列表里没有 {branch}")
+        return exists
 
     @staticmethod
     def _git(cmd: str, log, cancel: threading.Event, cwd: Optional[Path] = None) -> int:

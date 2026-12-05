@@ -58,7 +58,7 @@
     reasonTitle: $("reason-title"),
     reasonSub: $("reason-sub"),
     reasonInput: $("reason-input"),
-    branchSelect: $("branch-select"),
+    branchInput: $("branch-input"),
     branchHint: $("branch-hint"),
     reasonCancel: $("reason-cancel"),
     reasonConfirm: $("reason-confirm"),
@@ -266,42 +266,10 @@
     els.reasonInput.value = "手动触发";
 
     var def = svc.branch || "main";
-    fillBranchOptions([def], def);
-    els.branchHint.textContent = "正在获取远端分支…";
+    els.branchInput.value = def;
+    els.branchHint.textContent = "默认分支 " + def + "，可改为 develop、release/x.y 等；远端不存在会直接失败";
     els.reasonModal.hidden = false;
     els.reasonInput.focus();
-
-    // 异步拉远端分支，失败就退回默认分支，不阻塞发布
-    apiFetch("GET", "/api/services/" + encodeURIComponent(svc.name) + "/branches")
-      .then(function (res) {
-        var list = (res && res.branches) || [def];
-        if (list.indexOf(def) < 0) list.unshift(def);
-        fillBranchOptions(list, def);
-        if (res && res.source === "remote") {
-          els.branchHint.textContent = "共 " + list.length + " 个远端分支";
-        } else {
-          els.branchHint.textContent = res && res.warning
-            ? res.warning
-            : "仅显示默认分支（离线或未配置 git）";
-        }
-      })
-      .catch(function (e) {
-        els.branchHint.textContent = "分支列表获取失败：" + e.message;
-      });
-  }
-
-  function fillBranchOptions(list, def) {
-    if (!state.pendingService) return;
-    var cur = els.branchSelect.value;
-    els.branchSelect.innerHTML = "";
-    list.forEach(function (b) {
-      var opt = document.createElement("option");
-      opt.value = b;
-      opt.textContent = b + (b === def ? "（默认）" : "");
-      els.branchSelect.appendChild(opt);
-    });
-    if (cur && list.indexOf(cur) >= 0) els.branchSelect.value = cur;
-    else els.branchSelect.value = def;
   }
   function closeReasonModal() {
     els.reasonModal.hidden = true;
@@ -312,7 +280,7 @@
     var svc = state.pendingService;
     if (!svc) return;
     var reason = els.reasonInput.value.trim() || "手动触发";
-    var branch = els.branchSelect.value || (svc.branch || "main");
+    var branch = (els.branchInput.value || "").trim() || (svc.branch || "main");
     els.reasonConfirm.disabled = true;
     try {
       var res = await apiFetch("POST",
