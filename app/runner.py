@@ -21,6 +21,10 @@ class BusyError(Exception):
     pass
 
 
+# 出网不稳时让 git 自己断：连续 30 秒低于 1KB/s 即中止，避免挂几分钟
+GIT_NET_OPTS = "-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30"
+
+
 class Runner:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
@@ -185,14 +189,14 @@ class Runner:
 
         if not repo.exists():
             log(f"[checkout] clone {url} (branch {branch}) -> {repo}")
-            rc = self._git(f"clone --depth 1 -b {branch} {url} {repo}", log, cancel)
+            rc = self._git_retry(f"clone --depth 1 -b {branch} {url} {repo}", log, cancel)
             if rc != 0:
-                raise RuntimeError(f"clone 失败（分支 {branch} 可能不存在，或仓库不可访问）")
+                raise RuntimeError(f"clone 失败：网络不可达或仓库不可访问（分支 {branch}）")
         else:
             log(f"[checkout] 已存在仓库，fetch + reset --hard (branch {branch})")
-            rc = self._git(f"fetch origin {branch}", log, cancel, cwd=repo)
+            rc = self._git_retry(f"fetch origin {branch}", log, cancel, cwd=repo)
             if rc != 0:
-                raise RuntimeError(f"拉取分支 {branch} 失败（远端可能不存在该分支）")
+                raise RuntimeError(f"拉取分支 {branch} 失败：网络不可达或仓库不可访问（详见上方 git 输出）")
             # 浅克隆/单分支克隆下没有 origin/<branch> 引用，直接落到 FETCH_HEAD
             rc = self._git("reset --hard FETCH_HEAD", log, cancel, cwd=repo)
             if rc == 0:
@@ -224,7 +228,7 @@ class Runner:
         def capture(stream: str, line: str) -> None:
             seen.append(line)
 
-        cmd = f"git ls-remote --heads {url} refs/heads/{branch}"
+        cmd = f"git {GIT_NET_OPTS} ls-remote --heads {url} refs/heads/{branch}"
         try:
             rc = LocalExecutor().run(cmd, Path.cwd(), os.environ, capture, cancel)
         except Exception as exc:  # 网络/认证问题不当成分支不存在
@@ -241,8 +245,20 @@ class Runner:
     @staticmethod
     def _git(cmd: str, log, cancel: threading.Event, cwd: Optional[Path] = None) -> int:
         from .executor import LocalExecutor
-        return LocalExecutor().run(f"git {cmd}", cwd or Path.cwd(), os.environ,
+        return LocalExecutor().run(f"git {GIT_NET_OPTS} {cmd}", cwd or Path.cwd(), os.environ,
                                    lambda s, l: log(l), cancel)
+
+    def _git_retry(self, cmd: str, log, cancel: threading.Event,
+                   cwd: Optional[Path] = None, attempts: int = 2) -> int:
+        """网络类 git 操作失败后重试一次，出网抖动时不至于让整次发布作废。"""
+        rc = self._git(cmd, log, cancel, cwd=cwd)
+        n = 1
+        while rc != 0 and n < attempts and not cancel.is_set():
+            n += 1
+            log(f"[checkout] git {cmd.split()[0]} 失败，3 秒后第 {n} 次尝试")
+            time.sleep(3)
+            rc = self._git(cmd, log, cancel, cwd=cwd)
+        return rc
 
     @staticmethod
     def _commit(repo: Path) -> Optional[str]:
