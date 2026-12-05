@@ -165,15 +165,20 @@ def wait_health(ctx: DeployCtx, timeout_sec: int = 90, interval_sec: int = 5) ->
         expect = [expect]
     deadline = time.time() + timeout_sec
     ctx.log(f"[health] 等待 {url}（期望 {expect}，超时 {timeout_sec}s）")
+    attempt = 0
+    time.sleep(2)  # 服务刚重启，端口需要时间监听；留出宽限，避免把正常启动窗口记成失败
     while time.time() < deadline:
+        attempt += 1
         try:
             resp = httpx.get(url, timeout=5, follow_redirects=True)
             if resp.status_code in expect:
-                ctx.log(f"[health] 检查通过 HTTP {resp.status_code}")
+                ctx.log(f"[health] 检查通过 HTTP {resp.status_code}（第 {attempt} 次探测）")
                 return True, f"HTTP {resp.status_code}"
-            ctx.log(f"[health] 等待中 HTTP {resp.status_code}")
+            ctx.log(f"[health] 第 {attempt} 次探测 HTTP {resp.status_code}，继续等待")
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            ctx.log(f"[health] 第 {attempt} 次探测端口未就绪，继续等待")
         except Exception as exc:
-            ctx.log(f"[health] 连接失败: {exc}")
+            ctx.log(f"[health] 第 {attempt} 次探测异常: {exc}")
         time.sleep(interval_sec)
     return False, f"健康检查超时（{url}）"
 
