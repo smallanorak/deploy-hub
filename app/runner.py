@@ -109,6 +109,10 @@ class Runner:
             # 1) checkout
             await self._stage(deploy_id, "checkout", log, lambda: self._checkout(service, ctx, log, cancel))
             commit = self._commit(ctx.repo_dir)
+            prev = db.last_success_commit(service["name"], deploy_id)
+            if prev and commit and prev == commit:
+                log(f"[checkout] 注意：本次提交 {commit[:8]} 与上次成功发布相同，代码没有更新"
+                    "（确认改动是否已推到平台配置的远端）")
             await events.publish(deploy_id, "commit", commit or "")
 
             # 2) build

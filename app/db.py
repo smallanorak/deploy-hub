@@ -131,3 +131,14 @@ def last_deploy(service_name: str) -> dict[str, Any] | None:
             (service_name,),
         ).fetchone()
         return dict(row) if row else None
+
+
+def last_success_commit(service_name: str, exclude_id: str) -> str | None:
+    """上一份成功发布使用的提交，用于判断本次是否拉到了新代码。"""
+    with _lock, _conn() as c:
+        row = c.execute(
+            'SELECT "commit" FROM deploys WHERE service_name=? AND id<>? AND status=\'success\''
+            " ORDER BY started_at DESC LIMIT 1",
+            (service_name, exclude_id),
+        ).fetchone()
+        return row["commit"] if row and row["commit"] else None
