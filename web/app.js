@@ -378,13 +378,14 @@
     els.activeSection.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  async function refreshActiveDetail() {
-    if (!state.active || state.active.done) return;
+  async function refreshActiveDetail(force) {
+    if (!state.active) return;
+    if (state.active.done && !force) return;
     try {
       var d = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(state.active.deployId));
       renderActiveMeta(d);
       renderSteps(els.activeSteps, d.steps || []);
-      if (d.status === "success" || d.status === "failed" || d.status === "cancelled") {
+      if (!state.active.done && (d.status === "success" || d.status === "failed" || d.status === "cancelled")) {
         finishActive(d.status, d.commit, d.error);
       }
     } catch (e) { /* 忽略轮询瞬时错误 */ }
@@ -418,7 +419,7 @@
       banner.textContent = "✕ 发布失败" + (error ? "：" + error : "");
     }
     els.cancelDeploy.disabled = true;
-    refreshActiveDetail();
+    refreshActiveDetail(true);
     loadMeta();
     loadServices();
     loadHistory();
