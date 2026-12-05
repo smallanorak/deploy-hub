@@ -175,6 +175,7 @@ class Runner:
                   cancel: threading.Event) -> None:
         git = service.get("git", {}) or {}
         url = git.get("url")
+        mirror = git.get("mirror_url")
         branch = getattr(ctx, "branch", None) or git.get("branch", "main")
         if not url:
             log("[checkout] 未配置 git.url，跳过拉取")
@@ -190,11 +191,21 @@ class Runner:
         if not repo.exists():
             log(f"[checkout] clone {url} (branch {branch}) -> {repo}")
             rc = self._git_retry(f"clone --depth 1 -b {branch} {url} {repo}", log, cancel)
+            if rc != 0 and mirror:
+                log(f"[checkout] 主源不可达，改用镜像 {mirror}")
+                rc = self._git_retry(f"clone --depth 1 -b {branch} {mirror} {repo}", log, cancel)
+                if rc == 0:
+                    log("[checkout] 镜像 clone 成功，请确认镜像已同步到最新提交")
             if rc != 0:
                 raise RuntimeError(f"clone 失败：网络不可达或仓库不可访问（分支 {branch}）")
         else:
             log(f"[checkout] 已存在仓库，fetch + reset --hard (branch {branch})")
             rc = self._git_retry(f"fetch origin {branch}", log, cancel, cwd=repo)
+            if rc != 0 and mirror:
+                log(f"[checkout] 主源不可达，改用镜像 {mirror}（提交可能落后于主源）")
+                rc = self._git_retry(f"fetch {mirror} {branch}", log, cancel, cwd=repo)
+                if rc == 0:
+                    log("[checkout] 已从镜像拉取，请确认镜像同步状态")
             if rc != 0:
                 raise RuntimeError(f"拉取分支 {branch} 失败：网络不可达或仓库不可访问（详见上方 git 输出）")
             # 浅克隆/单分支克隆下没有 origin/<branch> 引用，直接落到 FETCH_HEAD
