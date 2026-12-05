@@ -1,6 +1,10 @@
 """FastAPI 入口：服务列表、触发发布、历史记录、SSE 实时日志。"""
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -30,6 +34,11 @@ def _auth(request: Request) -> None:
 
 class DeployBody(BaseModel):
     reason: str = "手动触发"
+    branch: str | None = None
+
+
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$")
+_branch_cache: dict[str, tuple[float, list[str]]] = {}
 
 
 @app.get("/api/meta")
@@ -75,6 +84,48 @@ def service_detail(name: str, _: None = Depends(_auth)):
     return safe
 
 
+@app.get("/api/services/{name}/branches")
+def service_branches(name: str, refresh: bool = False, _: None = Depends(_auth)):
+    """列出远端分支；结果缓存 60 秒，避免每次点开弹窗都连远程。"""
+    svc = settings.get_service(name)
+    if not svc:
+        raise HTTPException(404, "服务不存在")
+    git = svc.get("git") or {}
+    url = git.get("url")
+    default = git.get("branch") or "main"
+    if not url:
+        return {"default": default, "branches": [default], "source": "config"}
+
+    hit = _branch_cache.get(url)
+    if hit and not refresh and time.time() - hit[0] < 60:
+        return {"default": default, "branches": hit[1], "source": "cache"}
+
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "echo"}
+    try:
+        out = subprocess.run(["git", "ls-remote", "--heads", url],
+                             capture_output=True, text=True, timeout=20, env=env)
+    except subprocess.TimeoutExpired:
+        return {"default": default, "branches": [default], "source": "timeout",
+                "warning": "查询远端分支超时，仅显示默认分支"}
+    if out.returncode != 0:
+        return {"default": default, "branches": [default], "source": "error",
+                "warning": (out.stderr or "").strip()[:300] or "查询远端分支失败"}
+
+    names = []
+    for line in out.stdout.splitlines():
+        parts = line.split("refs/heads/", 1)
+        if len(parts) == 2:
+            names.append(parts[1].strip())
+    names = sorted(set(names))
+    if default in names:
+        names.remove(default)
+        names.insert(0, default)
+    elif not names:
+        names = [default]
+    _branch_cache[url] = (time.time(), names)
+    return {"default": default, "branches": names, "source": "remote"}
+
+
 @app.post("/api/services/{name}/deploy")
 async def deploy(name: str, body: DeployBody = DeployBody(), _: None = Depends(_auth)):
     svc = settings.get_service(name)
@@ -82,11 +133,14 @@ async def deploy(name: str, body: DeployBody = DeployBody(), _: None = Depends(_
         raise HTTPException(404, "服务不存在")
     if not svc.get("enabled", True):
         raise HTTPException(409, "该服务已禁用")
+    branch = (body.branch or "").strip() or None
+    if branch and not _BRANCH_RE.match(branch):
+        raise HTTPException(422, "分支名不合法")
     try:
-        deploy_id = await runner.trigger(svc, body.reason)
+        deploy_id = await runner.trigger(svc, body.reason, branch)
     except BusyError as exc:
         raise HTTPException(409, str(exc))
-    return {"deploy_id": deploy_id, "status": "running"}
+    return {"deploy_id": deploy_id, "status": "running", "branch": branch or (svc.get("git") or {}).get("branch") or "main"}
 
 
 @app.post("/api/deploys/{deploy_id}/cancel")

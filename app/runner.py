@@ -42,22 +42,26 @@ class Runner:
         ev.set()
         return True
 
-    async def trigger(self, service: dict[str, Any], trigger: str) -> str:
+    async def trigger(self, service: dict[str, Any], trigger: str,
+                      branch: Optional[str] = None) -> str:
         if self.busy:
             raise BusyError(f"已有发布进行中（{self._current_id}），请等待结束后再触发")
         deploy_id = uuid.uuid4().hex[:12]
         self._current_id = deploy_id  # 立即置忙，避免任务调度间隙被重复触发
-        asyncio.create_task(self._run(deploy_id, service, trigger))
+        asyncio.create_task(self._run(deploy_id, service, trigger, branch))
         return deploy_id
 
-    async def _run(self, deploy_id: str, service: dict[str, Any], trigger: str) -> None:
+    async def _run(self, deploy_id: str, service: dict[str, Any], trigger: str,
+                   branch: Optional[str] = None) -> None:
         await self._lock.acquire()
         self._current_id = deploy_id
         cancel = threading.Event()
         self._cancels[deploy_id] = cancel
         logf = db.log_path(deploy_id).open("a", encoding="utf-8")
         started = time.time()
-        db.create_deploy(deploy_id, service["name"], trigger)
+        # 发布时选择的分支优先，缺省回落到配置里的 git.branch
+        use_branch = (branch or (service.get("git") or {}).get("branch") or "main").strip()
+        db.create_deploy(deploy_id, service["name"], trigger, use_branch)
 
         loop = asyncio.get_running_loop()
 
@@ -87,6 +91,7 @@ class Runner:
 
         ctx = SimpleNamespace(
             service=service,
+            branch=use_branch,
             repo_dir=settings.workspace_dir / service["name"],
             version_dir=settings.releases_dir / service["name"] / datetime.now(
                 timezone.utc).strftime("%Y%m%d-%H%M%S"),
@@ -166,20 +171,27 @@ class Runner:
                   cancel: threading.Event) -> None:
         git = service.get("git", {}) or {}
         url = git.get("url")
-        branch = git.get("branch", "main")
+        branch = getattr(ctx, "branch", None) or git.get("branch", "main")
         if not url:
             log("[checkout] 未配置 git.url，跳过拉取")
             ctx.repo_dir.mkdir(parents=True, exist_ok=True)
             return
         repo = ctx.repo_dir
+        log(f"[checkout] 使用分支 {branch}")
         if not repo.exists():
             log(f"[checkout] clone {url} (branch {branch}) -> {repo}")
             rc = self._git(f"clone --depth 1 -b {branch} {url} {repo}", log, cancel)
+            if rc != 0:
+                raise RuntimeError(f"clone 失败（分支 {branch} 可能不存在，或仓库不可访问）")
         else:
-            log(f"[checkout] 已存在仓库，fetch + reset --hard origin/{branch}")
+            log(f"[checkout] 已存在仓库，fetch + reset --hard (branch {branch})")
             rc = self._git(f"fetch origin {branch}", log, cancel, cwd=repo)
+            if rc != 0:
+                raise RuntimeError(f"拉取分支 {branch} 失败（远端可能不存在该分支）")
+            # 浅克隆/单分支克隆下没有 origin/<branch> 引用，直接落到 FETCH_HEAD
+            rc = self._git("reset --hard FETCH_HEAD", log, cancel, cwd=repo)
             if rc == 0:
-                rc = self._git(f"reset --hard origin/{branch}", log, cancel, cwd=repo)
+                self._git("clean -fdx -e .git", log, cancel, cwd=repo)
         if rc != 0:
             raise RuntimeError(f"git checkout 失败 (rc={rc})")
 

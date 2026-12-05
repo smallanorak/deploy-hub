@@ -30,6 +30,7 @@ def init_db() -> None:
                 id TEXT PRIMARY KEY,
                 service_name TEXT NOT NULL,
                 trigger TEXT,
+                branch TEXT,
                 status TEXT NOT NULL,
                 "commit" TEXT,
                 started_at TEXT,
@@ -51,6 +52,10 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_deploys_started ON deploys(started_at DESC);
             """
         )
+        # 轻量迁移：老库补 branch 列（SQLite 不支持 IF NOT EXISTS ADD COLUMN）
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(deploys)").fetchall()}
+        if "branch" not in cols:
+            c.execute("ALTER TABLE deploys ADD COLUMN branch TEXT")
 
 
 def now_iso() -> str:
@@ -61,12 +66,13 @@ def log_path(deploy_id: str) -> Path:
     return settings.data_dir / "logs" / f"{deploy_id}.log"
 
 
-def create_deploy(deploy_id: str, service_name: str, trigger: str) -> None:
+def create_deploy(deploy_id: str, service_name: str, trigger: str,
+                  branch: str | None = None) -> None:
     with _lock, _conn() as c:
         c.execute(
-            "INSERT INTO deploys(id, service_name, trigger, status, started_at, log_path)"
-            " VALUES(?,?,?,?,?,?)",
-            (deploy_id, service_name, trigger, "running", now_iso(),
+            "INSERT INTO deploys(id, service_name, trigger, branch, status, started_at, log_path)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (deploy_id, service_name, trigger, branch, "running", now_iso(),
              str(log_path(deploy_id))),
         )
 

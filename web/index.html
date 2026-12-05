@@ -78,6 +78,7 @@
             <tr>
               <th>时间</th>
               <th>服务</th>
+              <th>分支</th>
               <th>触发人</th>
               <th>状态</th>
               <th>Commit</th>
@@ -86,7 +87,7 @@
             </tr>
           </thead>
           <tbody id="history-body">
-            <tr><td colspan="7" class="empty-hint">正在加载…</td></tr>
+            <tr><td colspan="8" class="empty-hint">正在加载…</td></tr>
           </tbody>
         </table>
       </div>
@@ -98,6 +99,9 @@
     <div class="modal">
       <h3 id="reason-title">触发发布</h3>
       <p class="modal-sub" id="reason-sub"></p>
+      <label for="branch-select">分支</label>
+      <select id="branch-select" class="select"></select>
+      <p class="modal-hint" id="branch-hint"></p>
       <label for="reason-input">发布原因</label>
       <textarea id="reason-input" rows="3" placeholder="手动触发"></textarea>
       <div class="modal-actions">

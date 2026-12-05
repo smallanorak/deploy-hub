@@ -58,6 +58,8 @@
     reasonTitle: $("reason-title"),
     reasonSub: $("reason-sub"),
     reasonInput: $("reason-input"),
+    branchSelect: $("branch-select"),
+    branchHint: $("branch-hint"),
     reasonCancel: $("reason-cancel"),
     reasonConfirm: $("reason-confirm"),
 
@@ -262,8 +264,44 @@
     els.reasonTitle.textContent = "触发发布 · " + svc.name;
     els.reasonSub.textContent = svc.description || "";
     els.reasonInput.value = "手动触发";
+
+    var def = svc.branch || "main";
+    fillBranchOptions([def], def);
+    els.branchHint.textContent = "正在获取远端分支…";
     els.reasonModal.hidden = false;
     els.reasonInput.focus();
+
+    // 异步拉远端分支，失败就退回默认分支，不阻塞发布
+    apiFetch("GET", "/api/services/" + encodeURIComponent(svc.name) + "/branches")
+      .then(function (res) {
+        var list = (res && res.branches) || [def];
+        if (list.indexOf(def) < 0) list.unshift(def);
+        fillBranchOptions(list, def);
+        if (res && res.source === "remote") {
+          els.branchHint.textContent = "共 " + list.length + " 个远端分支";
+        } else {
+          els.branchHint.textContent = res && res.warning
+            ? res.warning
+            : "仅显示默认分支（离线或未配置 git）";
+        }
+      })
+      .catch(function (e) {
+        els.branchHint.textContent = "分支列表获取失败：" + e.message;
+      });
+  }
+
+  function fillBranchOptions(list, def) {
+    if (!state.pendingService) return;
+    var cur = els.branchSelect.value;
+    els.branchSelect.innerHTML = "";
+    list.forEach(function (b) {
+      var opt = document.createElement("option");
+      opt.value = b;
+      opt.textContent = b + (b === def ? "（默认）" : "");
+      els.branchSelect.appendChild(opt);
+    });
+    if (cur && list.indexOf(cur) >= 0) els.branchSelect.value = cur;
+    else els.branchSelect.value = def;
   }
   function closeReasonModal() {
     els.reasonModal.hidden = true;
@@ -274,13 +312,14 @@
     var svc = state.pendingService;
     if (!svc) return;
     var reason = els.reasonInput.value.trim() || "手动触发";
+    var branch = els.branchSelect.value || (svc.branch || "main");
     els.reasonConfirm.disabled = true;
     try {
       var res = await apiFetch("POST",
         "/api/services/" + encodeURIComponent(svc.name) + "/deploy",
-        { reason: reason });
+        { reason: reason, branch: branch });
       closeReasonModal();
-      toast("发布已提交：" + res.deploy_id, "success");
+      toast("发布已提交：" + res.deploy_id + " · " + (res.branch || branch), "success");
       openActivePanel(res.deploy_id, svc.name);
     } catch (e) {
       if (e.status === 409) {
@@ -347,6 +386,7 @@
     els.activeMeta.innerHTML =
       '<span>发布 ID：<code>' + esc(d.id) + "</code></span>" +
       '<span>服务：<b>' + esc(d.service_name) + "</b></span>" +
+      '<span>分支：<b>' + esc(d.branch || "—") + "</b></span>" +
       '<span>触发：' + esc(d.trigger || "—") + "</span>" +
       '<span>状态：' + statusBadge(d.status) + "</span>" +
       '<span>耗时：' + esc(fmtDuration(d.duration_ms)) + "</span>";
@@ -465,13 +505,13 @@
       var list = await apiFetch("GET", url);
       renderHistory(list || []);
     } catch (e) {
-      els.historyBody.innerHTML = '<tr><td colspan="7" class="empty-hint">加载失败：' + esc(e.message) + "</td></tr>";
+      els.historyBody.innerHTML = '<tr><td colspan="8" class="empty-hint">加载失败：' + esc(e.message) + "</td></tr>";
     }
   }
 
   function renderHistory(list) {
     if (!list.length) {
-      els.historyBody.innerHTML = '<tr><td colspan="7" class="empty-hint">暂无发布记录</td></tr>';
+      els.historyBody.innerHTML = '<tr><td colspan="8" class="empty-hint">暂无发布记录</td></tr>';
       return;
     }
     els.historyBody.innerHTML = "";
@@ -481,6 +521,7 @@
       tr.innerHTML =
         "<td>" + esc(fmtTime(d.started_at)) + "</td>" +
         "<td><b>" + esc(d.service_name) + "</b></td>" +
+        "<td><code>" + esc(d.branch || "—") + "</code></td>" +
         "<td>" + esc(d.trigger || "—") + "</td>" +
         "<td>" + statusBadge(d.status) + "</td>" +
         "<td><code>" + esc(shortCommit(d.commit)) + "</code></td>" +
@@ -503,6 +544,7 @@
       els.detailTitle.textContent = "发布 · " + d.service_name;
       els.detailMeta.innerHTML =
         '<span>ID：<code>' + esc(d.id) + "</code></span>" +
+        '<span>分支：<b>' + esc(d.branch || "—") + "</b></span>" +
         '<span>触发：' + esc(d.trigger || "—") + "</span>" +
         "<span>" + statusBadge(d.status) + "</span>" +
         '<span>Commit：<code>' + esc(shortCommit(d.commit)) + "</code></span>" +

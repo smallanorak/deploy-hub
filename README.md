@@ -97,7 +97,8 @@ python tests/smoke_test.py
 | GET | `/api/meta` | 版本、引擎状态、当前发布、是否鉴权 |
 | GET | `/api/services` | 服务列表（含最近一次发布） |
 | GET | `/api/services/{name}` | 单个服务完整配置（剔除 env） |
-| POST | `/api/services/{name}/deploy` | 触发发布，body `{"reason":"手动触发"}`；忙/禁用返回 409 |
+| GET | `/api/services/{name}/branches?refresh=false` | 远端分支列表（60 秒缓存，失败回落到默认分支） |
+| POST | `/api/services/{name}/deploy` | 触发发布，body `{"reason":"手动触发","branch":"develop"}`；`branch` 可省略（默认 main）；忙/禁用返回 409，分支名非法返回 422 |
 | POST | `/api/deploys/{id}/cancel` | 取消进行中任务 |
 | GET | `/api/deploys?limit=50&service=` | 历史记录 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
@@ -105,6 +106,13 @@ python tests/smoke_test.py
 | GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `done` / `failed` |
 
 设置令牌后，所有请求带 `Authorization: Bearer <token>`；前端令牌存 `localStorage`（key `dh_token`）。
+
+### 分支选择
+
+- `git.branch` 是服务的**默认分支**，不填按 `main` 处理。
+- 发布弹窗里的分支下拉从远端实时拉取（`git ls-remote --heads`），默认选中服务配置的分支；选中的分支随发布记录落库，历史列表和详情里都能看到当次用的分支。
+- 分支名只允许 `字母/数字/._/-`，用于阻止把用户输入直接拼进 shell 命令。
+- 远端不存在该分支时 checkout 阶段快速失败，不会带着旧代码继续构建。
 
 ## 安全边界
 
