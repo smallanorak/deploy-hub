@@ -42,7 +42,8 @@ _branch_cache: dict[str, tuple[float, list[str]]] = {}
 
 
 @app.get("/api/meta")
-def meta(_: None = Depends(_auth)):
+def meta():
+    """公开探活接口：不返回敏感信息，前端据此判断是否需要显示令牌输入框。"""
     return {
         "version": "0.1.0",
         "engine_status": "running" if runner.busy else "idle",

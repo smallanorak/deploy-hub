@@ -139,7 +139,9 @@
     if (body !== undefined) opts.body = JSON.stringify(body);
     var resp = await fetch(url, opts);
     if (resp.status === 401) {
-      throw new Error("鉴权失败：令牌无效或缺失");
+      // 令牌缺失或错误时自动露出输入框，避免用户无处输入
+      els.tokenBox.hidden = false;
+      throw new Error("鉴权失败：请在上方输入访问令牌");
     }
     var text = await resp.text();
     var data = null;
@@ -606,7 +608,21 @@
   }
 
   // ---------- 启动 ----------
+  // 支持 /hub/?token=xxx 直接登录：写入 localStorage 后从地址栏抹掉，避免留在历史记录
+  function applyTokenFromUrl() {
+    try {
+      var u = new URL(window.location.href);
+      var t = u.searchParams.get("token");
+      if (!t) return;
+      setToken(t.trim());
+      u.searchParams.delete("token");
+      var q = u.searchParams.toString();
+      window.history.replaceState(null, "", u.pathname + (q ? "?" + q : "") + u.hash);
+    } catch (e) { /* 老浏览器忽略 */ }
+  }
+
   async function init() {
+    applyTokenFromUrl();
     bindEvents();
     await loadMeta();
     await loadServices();

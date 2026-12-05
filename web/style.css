@@ -1,5 +1,8 @@
 /* deploy-hub 前端样式：简洁工程风，浅色主题，响应式栅格。 */
 
+/* hidden 属性必须压过组件自身的 display，否则遮罩层会常驻 */
+[hidden] { display: none !important; }
+
 :root {
   --bg: #f5f6f8;
   --panel: #ffffff;
