@@ -23,7 +23,8 @@
     services: [],
     active: null,          // { deployId, serviceName, esReader, pollTimer, done }
     detailTab: "steps",
-    pendingService: null
+    pendingService: null,
+    busy: false
   };
 
   // ---------- DOM 引用 ----------
@@ -58,6 +59,7 @@
     reasonTitle: $("reason-title"),
     reasonSub: $("reason-sub"),
     reasonInput: $("reason-input"),
+    reasonError: $("reason-error"),
     branchInput: $("branch-input"),
     branchHint: $("branch-hint"),
     reasonCancel: $("reason-cancel"),
@@ -137,7 +139,16 @@
   async function apiFetch(method, url, body) {
     var opts = { method: method, headers: authHeaders() };
     if (body !== undefined) opts.body = JSON.stringify(body);
-    var resp = await fetch(url, opts);
+    // 30 秒超时：出网卡住时不要让人对着"无反应"的按钮干等
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, 30000);
+    opts.signal = ctrl.signal;
+    var resp;
+    try {
+      resp = await fetch(url, opts);
+    } finally {
+      clearTimeout(timer);
+    }
     if (resp.status === 401) {
       // 令牌缺失或错误时自动露出输入框，避免用户无处输入
       els.tokenBox.hidden = false;
@@ -172,7 +183,13 @@
         els.currentDeployWrap.hidden = true;
       }
       els.tokenBox.hidden = !meta.auth_enabled;
-      if (meta.auth_enabled) els.tokenInput.value = getToken();
+      if (meta.auth_enabled && !els.tokenInput.value) els.tokenInput.value = getToken();
+      // 定时轮询时跟随引擎忙闲变化：任务结束自动刷新服务卡片与历史
+      var busy = !!meta.current_deploy_id;
+      if (state.busy !== busy) {
+        state.busy = busy;
+        if (!busy) { loadServices(); loadHistory(); }
+      }
     } catch (e) {
       els.engineText.textContent = "无法连接";
       toast(e.message, "error");
@@ -266,6 +283,7 @@
     els.reasonTitle.textContent = "触发发布 · " + svc.name;
     els.reasonSub.textContent = svc.description || "";
     els.reasonInput.value = "手动触发";
+    hideReasonError();
 
     var def = svc.branch || "main";
     els.branchInput.value = def;
@@ -278,12 +296,26 @@
     state.pendingService = null;
   }
 
+  function showReasonError(msg) {
+    els.reasonError.textContent = msg;
+    els.reasonError.className = "modal-hint error";
+    els.reasonError.hidden = false;
+  }
+  function hideReasonError() {
+    els.reasonError.textContent = "";
+    els.reasonError.className = "modal-hint";
+    els.reasonError.hidden = true;
+  }
+
   async function confirmDeploy() {
     var svc = state.pendingService;
     if (!svc) return;
     var reason = els.reasonInput.value.trim() || "手动触发";
     var branch = (els.branchInput.value || "").trim() || (svc.branch || "main");
+    var label = els.reasonConfirm.textContent;
+    hideReasonError();
     els.reasonConfirm.disabled = true;
+    els.reasonConfirm.textContent = "提交中…";
     try {
       var res = await apiFetch("POST",
         "/api/services/" + encodeURIComponent(svc.name) + "/deploy",
@@ -291,14 +323,20 @@
       closeReasonModal();
       toast("发布已提交：" + res.deploy_id + " · " + (res.branch || branch), "success");
       openActivePanel(res.deploy_id, svc.name);
+      loadMeta();
+      loadHistory();
     } catch (e) {
       if (e.status === 409) {
-        toast("冲突：" + e.message, "error");
+        showReasonError("引擎正忙：" + e.message + "。等它结束后再点，或先关掉弹窗看「发布进行中」的日志。");
+      } else if (e.name === "AbortError") {
+        showReasonError("请求超时（服务端 30 秒无响应），可稍后重试。");
       } else {
-        toast("发布失败：" + e.message, "error");
+        showReasonError("提交失败：" + e.message);
       }
+      toast(e.message, "error");
     } finally {
       els.reasonConfirm.disabled = false;
+      els.reasonConfirm.textContent = label;
     }
   }
 
@@ -631,6 +669,8 @@
     if (state.meta && state.meta.current_deploy_id) {
       openActivePanel(state.meta.current_deploy_id, "");
     }
+    // 顶部引擎状态每 5 秒刷新，避免停在旧页面时误判忙闲
+    setInterval(function () { loadMeta(); }, 5000);
   }
 
   init();
