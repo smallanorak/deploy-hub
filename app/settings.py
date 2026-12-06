@@ -66,6 +66,15 @@ class Settings:
     def services(self) -> list[dict[str, Any]]:
         return self.raw.get("services", []) or []
 
+    def reload(self) -> list[dict[str, Any]]:
+        """重新读盘，热替换服务清单。
+
+        只重读 services（以及 yaml 其它非运行期字段）；host/port/token 已被 uvicorn 与
+        鉴权依赖持有，改这些仍需重启进程，这里不做「假热更」。
+        """
+        self.raw = self._load_yaml()
+        return self.services
+
     def get_service(self, name: str) -> dict[str, Any] | None:
         for svc in self.services:
             if svc.get("name") == name:

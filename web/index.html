@@ -34,7 +34,10 @@
     <section class="section">
       <div class="section-head">
         <h2>服务列表</h2>
-        <button type="button" id="refresh-services" class="btn btn-ghost">刷新</button>
+        <div class="section-actions">
+          <button type="button" id="add-service" class="btn btn-primary">＋ 新增服务</button>
+          <button type="button" id="refresh-services" class="btn btn-ghost">刷新</button>
+        </div>
       </div>
       <div class="grid" id="services-grid">
         <p class="empty-hint">正在加载服务…</p>
@@ -129,6 +132,23 @@
         <pre id="tab-log" class="log-body tab-pane" hidden></pre>
       </div>
     </aside>
+  </div>
+
+  <!-- 服务配置弹窗（新增 / 编辑，保存后热生效） -->
+  <div class="modal-mask" id="service-modal" hidden>
+    <div class="modal modal-wide">
+      <h3 id="service-title">新增服务</h3>
+      <p class="modal-sub" id="service-sub">粘贴一条服务 YAML，保存即写入 services.local.yaml 并热重载，无需重启。</p>
+      <textarea id="service-yaml" class="yaml-input" rows="18" spellcheck="false" autocomplete="off"></textarea>
+      <p class="modal-hint" id="service-hint"></p>
+      <p class="modal-hint error" id="service-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="service-delete" class="btn btn-danger" hidden>删除该服务</button>
+        <span class="modal-spacer"></span>
+        <button type="button" id="service-cancel" class="btn btn-ghost">取消</button>
+        <button type="button" id="service-save" class="btn btn-primary">保存并生效</button>
+      </div>
+    </div>
   </div>
 
   <div class="toast" id="toast" hidden></div>

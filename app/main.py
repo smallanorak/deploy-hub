@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, events
+from . import db, events, service_store
 from .runner import BusyError, runner
 from .settings import BASE_DIR, settings
 
@@ -35,6 +35,11 @@ def _auth(request: Request) -> None:
 class DeployBody(BaseModel):
     reason: str = "手动触发"
     branch: str | None = None
+
+
+class ServiceConfigBody(BaseModel):
+    """在线新增/编辑服务：正文就是一段服务 YAML。"""
+    yaml: str
 
 
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$")
@@ -83,6 +88,56 @@ def service_detail(name: str, _: None = Depends(_auth)):
     # 不回显任何疑似密钥字段
     safe = {k: v for k, v in svc.items() if k not in ("env",)}
     return safe
+
+
+@app.get("/api/services/{name}/yaml")
+def service_yaml(name: str, _: None = Depends(_auth)):
+    """给「编辑」弹窗用：返回可编辑的 YAML 文本（env 不回显）。"""
+    svc = settings.get_service(name)
+    if not svc:
+        raise HTTPException(404, "服务不存在")
+    return {"name": name, "yaml": service_store.as_yaml(svc)}
+
+
+@app.post("/api/services", status_code=201)
+def create_service(body: ServiceConfigBody, _: None = Depends(_auth)):
+    """新增服务：写回 services.local.yaml 并热重载，不需要重启进程。"""
+    try:
+        svc = service_store.upsert(service_store.parse_text(body.yaml), must_be_new=True)
+    except service_store.ConfigError as exc:
+        raise HTTPException(422, str(exc))
+    return {"name": svc["name"], "services_count": len(settings.services)}
+
+
+@app.put("/api/services/{name}")
+def update_service(name: str, body: ServiceConfigBody, _: None = Depends(_auth)):
+    try:
+        svc = service_store.upsert(service_store.parse_text(body.yaml), expect_name=name)
+    except service_store.ConfigError as exc:
+        raise HTTPException(422, str(exc))
+    return {"name": svc["name"], "services_count": len(settings.services)}
+
+
+@app.delete("/api/services/{name}")
+def delete_service(name: str, _: None = Depends(_auth)):
+    if runner.current_id:
+        row = db.get_deploy(runner.current_id)
+        if row and row.get("service_name") == name:
+            raise HTTPException(409, "该服务正在发布，结束后再删除配置")
+    if not service_store.remove(name):
+        raise HTTPException(404, "服务不存在")
+    return {"deleted": name, "services_count": len(settings.services)}
+
+
+@app.post("/api/reload")
+def reload_config(_: None = Depends(_auth)):
+    """手工改完 yaml 后调用：重读配置并热替换服务清单。"""
+    try:
+        settings.reload()
+    except Exception as exc:  # YAML 写坏时不要打挂进程
+        raise HTTPException(422, f"重新加载失败：{exc}")
+    return {"services_count": len(settings.services),
+            "names": [s.get("name") for s in settings.services]}
 
 
 @app.get("/api/services/{name}/branches")

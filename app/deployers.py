@@ -111,16 +111,20 @@ def deploy_docker(ctx: DeployCtx) -> tuple[bool, str]:
 def deploy_static(ctx: DeployCtx) -> tuple[bool, str]:
     svc = ctx.service
     st = svc.get("static", {}) or {}
-    source_dir = ctx.repo_dir / st.get("source_dir", ".")
     includes = st.get("include", ["**/*"])
-    web_root = Path(st.get("web_root", ""))
+    web_root_raw = str(st.get("web_root", "") or "")
+    strategy = st.get("strategy", "copy")  # copy=覆盖实体目录；symlink=版本目录 + 原子软链
 
     # 相对路径一律以工程根为基准，避免受进程 cwd 影响
     from .settings import BASE_DIR
+    source_dir = Path(st.get("source_dir", "."))
     if not source_dir.is_absolute():
         source_dir = (ctx.repo_dir / source_dir).resolve()
-    if web_root and not Path(web_root).is_absolute():
+    web_root = Path(web_root_raw) if web_root_raw else Path("")
+    if web_root_raw and not web_root.is_absolute():
         web_root = (BASE_DIR / web_root).resolve()
+
+    ctx.version_dir.mkdir(parents=True, exist_ok=True)
 
     copied = 0
     for pattern in includes:
@@ -133,22 +137,40 @@ def deploy_static(ctx: DeployCtx) -> tuple[bool, str]:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, dest)
             copied += 1
+    if copied == 0:
+        return False, f"源目录没有匹配到文件: {source_dir}"
     ctx.log(f"[static] 暂存 {copied} 个文件到 {ctx.version_dir}")
 
-    if web_root:
-        web_root.mkdir(parents=True, exist_ok=True)
-        # 跨平台：直接把版本目录内容同步到 web_root（Linux 也可改 symlink 切换）
-        for item in ctx.version_dir.iterdir():
-            target = web_root / item.name
-            if target.exists():
-                if target.is_dir():
-                    shutil.rmtree(target, ignore_errors=True)
-                else:
-                    target.unlink(missing_ok=True)
-            shutil.copy2(item, target) if item.is_file() else shutil.copytree(item, target)
-        ctx.log(f"[static] 已同步到 {web_root}")
-    else:
-        ctx.log("[static] 未配置 web_root，仅暂存版本")
+    if not web_root_raw:
+        ctx.log("[static] 未配置 web_root，仅归档版本（不对外发布）")
+        return True, f"已归档 {copied} 个文件（版本 {ctx.version_dir.name}）"
+
+    if strategy == "symlink":
+        # 与 build.sh publish_web 口径一致：新内容写独立版本目录，再原子切链，旧版本可回滚
+        if web_root.exists() and not web_root.is_symlink():
+            legacy = web_root.with_name(f"{web_root.name}.legacy-{time.strftime('%Y%m%d%H%M%S')}")
+            shutil.move(str(web_root), str(legacy))
+            ctx.log(f"[static] 原实体目录已留存为 {legacy}")
+        web_root.parent.mkdir(parents=True, exist_ok=True)
+        tmp_link = web_root.with_name(f"{web_root.name}.new")
+        if tmp_link.is_symlink() or tmp_link.exists():
+            tmp_link.unlink()
+        os.symlink(str(ctx.version_dir), str(tmp_link))
+        os.replace(str(tmp_link), str(web_root))
+        ctx.log(f"[static] 软链已切换 {web_root} -> {ctx.version_dir.name}")
+        return True, f"静态文件已发布（{copied} 个文件，版本 {ctx.version_dir.name}）"
+
+    web_root.mkdir(parents=True, exist_ok=True)
+    # 跨平台：直接把版本目录内容同步到 web_root（Linux 也可改 symlink 切换）
+    for item in ctx.version_dir.iterdir():
+        target = web_root / item.name
+        if target.exists():
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                target.unlink(missing_ok=True)
+        shutil.copy2(item, target) if item.is_file() else shutil.copytree(item, target)
+    ctx.log(f"[static] 已同步到 {web_root}")
     return True, f"静态文件已发布（{copied} 个文件）"
 
 

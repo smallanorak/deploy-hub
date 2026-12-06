@@ -18,12 +18,42 @@
   };
   var STEP_ORDER = ["checkout", "build", "deploy", "healthcheck", "cleanup"];
 
+  // 「新增服务」弹窗的默认模板：一条能直接跑起来的 jar 服务，改名字/端口/产物即可
+  var SERVICE_TEMPLATE = [
+    "# 一条服务 = 一张卡片。保存后写回 config/services.local.yaml 并热重载",
+    "name: my-service",
+    'description: "一句话说明（技术栈 / 托管方式）"',
+    "enabled: true",
+    "executor: local",
+    "git:",
+    "  url: https://gitee.com/cxb-work/my-service.git",
+    "  branch: main",
+    "deploy_type: jar            # jar / static / docker",
+    "port: 8085",
+    "keep_count: 2",
+    "build:",
+    "  workdir: .                  # 单模块写 .；多模块写 server / web",
+    "  skip: false",
+    '  command: "MAVEN_OPTS=-Xmx500m mvn -B -q clean package -DskipTests"',
+    '  artifact: "target/my-service.jar"',
+    "jar:",
+    "  runtime: systemd            # systemd / nohup / none",
+    "  service_name: my-service",
+    "  install_dir: /opt/apps/my-service",
+    "healthcheck:",
+    '  url: "http://127.0.0.1:8085/actuator/health"',
+    "  expect_status: [200]",
+    "  interval_sec: 5",
+    "  timeout_sec: 120"
+  ].join("\n");
+
   var state = {
     meta: null,
     services: [],
     active: null,          // { deployId, serviceName, esReader, pollTimer, done }
     detailTab: "steps",
     pendingService: null,
+    editorName: null,      // 服务配置弹窗当前编辑的服务名，null 表示新增
     busy: false
   };
 
@@ -40,7 +70,18 @@
     tokenSave: $("token-save"),
 
     servicesGrid: $("services-grid"),
+    addService: $("add-service"),
     refreshServices: $("refresh-services"),
+
+    serviceModal: $("service-modal"),
+    serviceTitle: $("service-title"),
+    serviceSub: $("service-sub"),
+    serviceYaml: $("service-yaml"),
+    serviceHint: $("service-hint"),
+    serviceError: $("service-error"),
+    serviceDelete: $("service-delete"),
+    serviceCancel: $("service-cancel"),
+    serviceSave: $("service-save"),
 
     activeSection: $("active-section"),
     autoscrollToggle: $("autoscroll-toggle"),
@@ -251,6 +292,7 @@
         '<div class="card-actions">' +
           '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>' +
           '<button type="button" class="btn btn-ghost btn-config" data-name="' + esc(svc.name) + '">查看配置</button>' +
+          '<button type="button" class="btn btn-ghost btn-edit" data-name="' + esc(svc.name) + '">编辑</button>' +
         "</div>" +
         '<div class="card-config" hidden></div>';
 
@@ -259,6 +301,9 @@
       });
       card.querySelector(".btn-config").addEventListener("click", function () {
         toggleConfig(card, svc.name);
+      });
+      card.querySelector(".btn-edit").addEventListener("click", function () {
+        openServiceEditor(svc.name);
       });
       els.servicesGrid.appendChild(card);
     });
@@ -337,6 +382,85 @@
     } finally {
       els.reasonConfirm.disabled = false;
       els.reasonConfirm.textContent = label;
+    }
+  }
+
+  // ---------- 服务配置弹窗（在线新增 / 编辑 / 删除，保存即热生效） ----------
+  function hideServiceError() {
+    els.serviceError.textContent = "";
+    els.serviceError.hidden = true;
+  }
+  function showServiceError(msg) {
+    els.serviceError.textContent = msg;
+    els.serviceError.className = "modal-hint error";
+    els.serviceError.hidden = false;
+  }
+
+  async function openServiceEditor(name) {
+    state.editorName = name || null;
+    hideServiceError();
+    els.serviceDelete.hidden = !name;
+    els.serviceTitle.textContent = name ? "编辑服务 · " + name : "新增服务";
+    els.serviceSub.textContent = name
+      ? "保存后覆盖这一条并热生效；改名请先删再建（name 必须与 URL 一致）。"
+      : "粘贴一条服务 YAML，保存即写入 services.local.yaml 并热重载，无需重启进程。";
+    els.serviceHint.textContent =
+      "env 段不在此处回显、保存时原样保留；新增 systemd 托管的 jar 服务，别忘了把 unit 加进 polkit 白名单，否则发布会在 restart 处失败。";
+    els.serviceYaml.value = name ? "加载中…" : SERVICE_TEMPLATE;
+    els.serviceModal.hidden = false;
+    if (!name) { els.serviceYaml.focus(); return; }
+    try {
+      var cfg = await apiFetch("GET", "/api/services/" + encodeURIComponent(name) + "/yaml");
+      els.serviceYaml.value = cfg.yaml;
+    } catch (e) {
+      els.serviceYaml.value = "";
+      showServiceError("读取配置失败：" + e.message);
+    }
+  }
+
+  function closeServiceModal() {
+    els.serviceModal.hidden = true;
+    state.editorName = null;
+  }
+
+  async function saveService() {
+    var name = state.editorName;
+    hideServiceError();
+    els.serviceSave.disabled = true;
+    var label = els.serviceSave.textContent;
+    els.serviceSave.textContent = "保存中…";
+    try {
+      var res = name
+        ? await apiFetch("PUT", "/api/services/" + encodeURIComponent(name), { yaml: els.serviceYaml.value })
+        : await apiFetch("POST", "/api/services", { yaml: els.serviceYaml.value });
+      closeServiceModal();
+      toast((name ? "已更新 " : "已新增 ") + res.name + "（当前 " + res.services_count + " 个服务）", "success");
+      loadMeta();
+      loadServices();
+    } catch (e) {
+      showServiceError(e.message);
+    } finally {
+      els.serviceSave.disabled = false;
+      els.serviceSave.textContent = label;
+    }
+  }
+
+  async function deleteService() {
+    var name = state.editorName;
+    if (!name) return;
+    if (!window.confirm("删除服务 " + name + " 的配置？\n只删平台里的这条配置，不会卸载服务、不删已发布版本。")) return;
+    hideServiceError();
+    els.serviceDelete.disabled = true;
+    try {
+      await apiFetch("DELETE", "/api/services/" + encodeURIComponent(name));
+      closeServiceModal();
+      toast("已删除 " + name + " 的配置", "success");
+      loadMeta();
+      loadServices();
+    } catch (e) {
+      showServiceError(e.message);
+    } finally {
+      els.serviceDelete.disabled = false;
     }
   }
 
@@ -607,6 +731,13 @@
   // ---------- 事件绑定 ----------
   function bindEvents() {
     els.refreshServices.addEventListener("click", function () { loadServices(); });
+    els.addService.addEventListener("click", function () { openServiceEditor(null); });
+    els.serviceCancel.addEventListener("click", closeServiceModal);
+    els.serviceSave.addEventListener("click", saveService);
+    els.serviceDelete.addEventListener("click", deleteService);
+    els.serviceModal.addEventListener("click", function (e) {
+      if (e.target === els.serviceModal) closeServiceModal();
+    });
     els.refreshHistory.addEventListener("click", function () { loadHistory(); });
     els.historyFilter.addEventListener("change", function () { loadHistory(); });
 
@@ -643,6 +774,7 @@
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         closeReasonModal();
+        closeServiceModal();
         els.detailDrawer.hidden = true;
       }
     });
