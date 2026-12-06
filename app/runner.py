@@ -172,6 +172,8 @@ class Runner:
     async def _stage(self, deploy_id: str, name: str, log, fn) -> None:
         started = db.now_iso()
         log(f"===== 阶段 {name} 开始 =====")
+        # 先落一行 running，接口快照里就能看到阶段在跑，不至于整段显示“排队中”
+        db.add_step(deploy_id, name, "running", started, None, "")
         await self._publish_step(deploy_id, name, "running", started, None, "")
         try:
             await asyncio.to_thread(fn)

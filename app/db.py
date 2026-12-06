@@ -89,7 +89,22 @@ def finish_deploy(deploy_id: str, status: str, commit: str | None,
 
 def add_step(deploy_id: str, name: str, status: str,
              started_at: str, finished_at: str | None, summary: str) -> None:
+    """按 (deploy_id, name) 幂等写：先插 running，结束时就地更新同一行。
+
+    这样接口快照里能看到「运行中」，也不会因为开始/结束各插一行导致步骤重复。
+    """
     with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT id FROM deploy_steps WHERE deploy_id=? AND name=? ORDER BY id DESC LIMIT 1",
+            (deploy_id, name),
+        ).fetchone()
+        if row:
+            c.execute(
+                "UPDATE deploy_steps SET status=?, started_at=?, finished_at=?, summary=?"
+                " WHERE id=?",
+                (status, started_at, finished_at, summary, row["id"]),
+            )
+            return
         c.execute(
             "INSERT INTO deploy_steps(deploy_id, name, status, started_at, finished_at, summary)"
             " VALUES(?,?,?,?,?,?)",

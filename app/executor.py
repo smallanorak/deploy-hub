@@ -30,7 +30,8 @@ class LocalExecutor(Executor):
     def run(self, cmd: str, cwd: Path, env: dict[str, str],
             on_line: Callable[[str, str], None],
             cancel: Optional[threading.Event] = None) -> int:
-        shell = ["cmd", "/c", cmd] if sys.platform.startswith("win") else ["sh", "-c", cmd]
+        posix = not sys.platform.startswith("win")
+        shell = ["sh", "-c", cmd] if posix else ["cmd", "/c", cmd]
         merged = {**os.environ, **env}
         proc = subprocess.Popen(
             shell,
@@ -42,6 +43,9 @@ class LocalExecutor(Executor):
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            # 独立进程组：取消时能把 npm→node 这类孙进程一起收掉，
+            # 否则只 terminate 掉 sh，构建进程会变孤儿继续吃内存
+            start_new_session=posix,
         )
         assert proc.stdout is not None
         reader = threading.Thread(target=self._pump, args=(proc, on_line), daemon=True)
@@ -49,17 +53,40 @@ class LocalExecutor(Executor):
 
         while proc.poll() is None:
             if cancel is not None and cancel.is_set():
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                on_line("stderr", "[deploy-hub] 收到取消信号，已终止子进程")
+                self._terminate_tree(proc, posix)
+                on_line("stderr", "[deploy-hub] 收到取消信号，已终止子进程树")
                 return -1
             cancel.wait(0.3) if cancel else __import__("time").sleep(0.3)
 
         reader.join(timeout=5)
         return proc.returncode or 0
+
+    @staticmethod
+    def _terminate_tree(proc: subprocess.Popen, posix: bool) -> None:
+        """先礼后兵地清掉整棵进程树：SIGTERM 后等 10 秒，仍在就 SIGKILL。"""
+        if posix:
+            import signal
+
+            try:
+                pgid = os.getpgid(proc.pid)
+            except ProcessLookupError:
+                return
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(pgid, sig)
+                except ProcessLookupError:
+                    return
+                try:
+                    proc.wait(timeout=10)
+                    return
+                except subprocess.TimeoutExpired:
+                    continue
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
     @staticmethod
     def _pump(proc: subprocess.Popen, on_line: Callable[[str, str], None]) -> None:
