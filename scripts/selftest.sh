@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# 远程环境功能自测（在服务器上执行，只读为主，唯一写操作是 FAQ mock 验证码短信）
+# 用法：bash selftest.sh [域名]   默认域名 http://www.nohub.site
+# 退出码：0 全通过；1 有失败项
+
+set -uo pipefail
+
+BASE="${1:-http://www.nohub.site}"
+HUB_TOKEN="${HUB_TOKEN:-6780b32d5909db7189978985d9e5cfa2}"
+LOGS_USER="${LOGS_USER:-admin}"
+LOGS_PASS="${LOGS_PASS:-d63688e3fb5081b4}"
+
+PASS=0
+FAIL=0
+declare -a FAILED
+
+ok()   { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); printf '  \033[31mFAIL\033[0m %s — %s\n' "$1" "${2:-}"; }
+
+# check <名称> <期望状态> <curl参数...>
+check_code() {
+  local name="$1"; local expect="$2"; shift 2
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 "$@")
+  if [ "$code" = "$expect" ]; then ok "$name ($code)"; else bad "$name" "期望 $expect 实际 $code"; fi
+}
+
+# check_json <名称> <jq表达式> <期望值> <curl参数...>
+check_json() {
+  local name="$1"; local expr="$2"; local expect="$3"; shift 3
+  local got
+  got=$(curl -s -m 15 "$@" | jq -r "$expr" 2>/dev/null)
+  if [ "$got" = "$expect" ]; then ok "$name ($got)"; else bad "$name" "期望 $expect 实际 ${got:-空}"; fi
+}
+
+echo "== 自测开始 $(date '+%F %T')  BASE=$BASE =="
+
+echo
+echo "[1/10] deploy-hub（发布平台 /hub/）"
+check_code "平台首页可访问" 200 "$BASE/hub/"
+check_json "服务清单数量=9" 'length' 9 -H "Authorization: Bearer $HUB_TOKEN" "$BASE/hub/api/services"
+check_json "最近一次发布状态" '.[0].status' "success" -H "Authorization: Bearer $HUB_TOKEN" "$BASE/hub/api/deploys?limit=1"
+
+echo
+echo "[2/10] faq-platform（8082 业务 / 8085 管理）"
+check_json "管理端口健康" '.status' "UP" http://127.0.0.1:8085/actuator/health
+check_code "运维管理台 /faq/admin/index.html" 200 "$BASE/faq/admin/index.html"
+PHONE="13900000001"
+SMS=$(curl -s -m 15 -X POST "$BASE/api/v1/console/auth/sms/send" -H 'Content-Type: application/json' -d "{\"phone\":\"$PHONE\",\"scene\":\"LOGIN\"}")
+CODE=$(echo "$SMS" | jq -r '.data.devCode // empty')
+if [ -z "$CODE" ] && echo "$SMS" | grep -q 'USR1005'; then
+  sleep 65
+  SMS=$(curl -s -m 15 -X POST "$BASE/api/v1/console/auth/sms/send" -H 'Content-Type: application/json' -d "{\"phone\":\"$PHONE\",\"scene\":\"LOGIN\"}")
+  CODE=$(echo "$SMS" | jq -r '.data.devCode // empty')
+fi
+if [ -n "$CODE" ]; then ok "mock 短信返回 devCode ($PHONE / $CODE)"; else bad "mock 短信返回 devCode" "响应：$SMS"; fi
+JAR=$(mktemp)
+LOGIN=$(curl -s -m 15 -c "$JAR" -X POST "$BASE/api/v1/console/auth/login" -H 'Content-Type: application/json' -d "{\"phone\":\"$PHONE\",\"smsCode\":\"$CODE\"}")
+if [ "$(echo "$LOGIN" | jq -r '.code')" = "OK" ]; then ok "验证码登录成功（会话 Cookie）"; else bad "验证码登录" "响应：$(echo "$LOGIN" | head -c 200)"; fi
+check_json "登录态接口 /console/auth/me" '.data.userId | length > 0' "true" -b "$JAR" "$BASE/api/v1/console/auth/me"
+rm -f "$JAR"
+grep -aq "【开发短信】" /var/log/apps/faq.log && ok "faq.log 含【开发短信】记录" || bad "faq.log 含【开发短信】记录" "日志无 mock 记录"
+
+echo
+echo "[3/10] faq-console（控制台前端 /console/）"
+check_code "控制台首页" 200 "$BASE/console/"
+ASSET=$(curl -s -m 15 "$BASE/console/" | grep -oE '/console/assets/[^"]+\.js' | head -1)
+if [ -n "$ASSET" ]; then check_code "控制台静态资源 $ASSET" 200 "$BASE$ASSET"; else bad "控制台静态资源解析" "首页未解析到 assets"; fi
+
+echo
+echo "[4/10] lite-erp（8081 后端 + /erp/ 前端）"
+check_code "后端健康 /actuator/health" 200 http://127.0.0.1:8081/actuator/health
+ERP=$(curl -s -m 15 -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' -d '{"username":"admin","password":"Erp@2026"}')
+ET=$(echo "$ERP" | jq -r '.data.token // empty')
+if [ -n "$ET" ]; then ok "admin 登录成功（账套 demo）"; else bad "admin 登录" "响应：$(echo "$ERP" | head -c 200)"; fi
+check_json "物料主数据接口可用" '.code' 0 -H "Authorization: Bearer $ET" "$BASE/api/md/materials?page=1&size=5"
+check_json "库存查询接口可用" '.code' 0 -H "Authorization: Bearer $ET" "$BASE/api/inv/stocks?page=1&size=5"
+check_code "前端首页 /erp/" 200 "$BASE/erp/"
+
+echo
+echo "[5/10] liteerp-web（移动端 P0 产物）"
+MPAGE=$(curl -s -m 15 "$BASE/erp/")
+echo "$MPAGE" | grep -q 'id="app"' && ok "前端骨架渲染" || bad "前端骨架渲染" "index.html 无 #app"
+ls /var/www/liteerp-web/assets 2>/dev/null | grep -qi 'mobile' && ok "移动端 chunk 已随包发布" || bad "移动端 chunk 已随包发布" "assets 中无 Mobile* 产物"
+check_code "移动端入口 /erp/#/mobile（同一 SPA）" 200 "$BASE/erp/"
+
+echo
+echo "[6/10] tcm-clinic（8084 后端 + /tcm/ 前端）"
+TCM=$(curl -s -m 15 -X POST "$BASE/tcm/api/web/auth/login" -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin123"}')
+TT=$(echo "$TCM" | jq -r '.data.token // empty')
+if [ -n "$TT" ]; then ok "admin/admin123 登录成功"; else bad "TCM 登录" "响应：$(echo "$TCM" | head -c 200)"; fi
+check_code "就诊列表未带 token 返回 401" 401 "$BASE/tcm/api/web/visits"
+check_code "就诊列表带 token 返回 200" 200 -H "Authorization: Bearer $TT" "$BASE/tcm/api/web/visits"
+check_code "前端首页 /tcm/" 200 "$BASE/tcm/"
+
+echo
+echo "[7/10] xiushenji-server（8083 后端 /xj/）"
+check_json "健康检查 /xj/health" '.status' "UP" "$BASE/xj/health"
+check_code "登录接口在线（错误口令应 401）" 401 -X POST "$BASE/xj/api/v1/auth/login" -H 'Content-Type: application/json' -d '{"username":"__selftest__","password":"__bad__"}'
+
+echo
+echo "[8/10] xiushenji-h5（/xiushenji/）"
+check_code "H5 首页" 200 "$BASE/xiushenji/"
+check_code "H5 静态资源目录" 200 "$BASE/xiushenji/index.html"
+
+echo
+echo "[9/10] 日志平台（/logs/）"
+check_code "未授权访问返回 401" 401 "$BASE/logs/"
+check_code "Basic Auth 后可访问" 200 -u "$LOGS_USER:$LOGS_PASS" "$BASE/logs/"
+check_json "日志平台服务列表包含 faq-platform" '[.services[] | select(.name=="faq-platform")] | length' 1 -u "$LOGS_USER:$LOGS_PASS" "$BASE/logs/api/services"
+
+echo
+echo "[10/10] 端口与进程占用"
+for p in 8081 8082 8083 8084 8085 8090 9900; do
+  if ss -lnt 2>/dev/null | grep -q ":$p "; then ok "端口 $p 监听中"; else bad "端口 $p 监听中" "未监听"; fi
+done
+
+echo
+echo "== 结果：通过 $PASS 项，失败 $FAIL 项 =="
+if [ "$FAIL" -gt 0 ]; then
+  printf '失败项：\n'; printf ' - %s\n' "${FAILED[@]}"
+  exit 1
+fi
+exit 0
