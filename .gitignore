@@ -2,6 +2,9 @@
 .env
 config/services.local.yaml
 config/*.local.yaml
+# 在线编辑服务时生成的配置备份，含 token 等敏感字段
+config/*.bak-online-*
+config/*.yaml.bak*
 data/
 releases/
 workspace/
