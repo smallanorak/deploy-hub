@@ -41,6 +41,23 @@ class BakRotationTest(unittest.TestCase):
             self.assertEqual(cleanup.prune_bak_files(d, 0, lambda _: None), 0)
             self.assertEqual(len(list(d.glob("app.jar.bak.*"))), 1)
 
+    def test_legacy_naming_is_also_rotated(self):
+        """历史上的 app.jar.bak-<时间戳> 与 app.jar.prev 也要参与轮转。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            now = time.time()
+            files = ["app.jar.bak.100", "app.jar.bak-202612112354", "app.jar.prev"]
+            for i, name in enumerate(files):
+                p = d / name
+                p.write_text(name)
+                os.utime(p, (now - (3 - i) * 60, now - (3 - i) * 60))
+
+            removed = cleanup.prune_bak_files(d, 1, lambda _: None)
+
+            self.assertEqual(removed, 2)
+            self.assertEqual([p.name for p in d.iterdir() if p.name != "app.jar"],
+                             ["app.jar.prev"])
+
 
 class AtomicCopyTest(unittest.TestCase):
     def test_replaces_content_and_leaves_no_temp(self):

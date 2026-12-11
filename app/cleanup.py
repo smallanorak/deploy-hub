@@ -28,16 +28,20 @@ def _rmtree(path: Path, log: Callable[[str], None]) -> None:
 
 
 def prune_bak_files(install_dir: Path, keep: int, log: Callable[[str], None]) -> int:
-    """清理 install_dir 下的 app.jar.bak.<ts>，保留最近 keep 份。
+    """清理 install_dir 里的历史包备份，保留最近 keep 份。
 
-    releases 目录有轮转，装在 install_dir 的备份以前没人管，一次一个 50MB，几个月就是几百 MB。
+    覆盖三种命名：平台自己写的 app.jar.bak.<epoch>，以及历史手工流程留下的
+    app.jar.bak-<时间戳> / app.jar.prev，否则老文件永远不会被轮转掉。
     """
-    try:
-        baks = sorted(install_dir.glob("app.jar.bak.*"),
-                      key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError as exc:  # pragma: no cover
-        log(f"[cleanup] 列出备份失败，跳过: {exc}")
-        return 0
+    candidates: dict[Path, float] = {}
+    for pattern in ("app.jar.bak.*", "app.jar.bak-*", "app.jar.prev"):
+        try:
+            for p in install_dir.glob(pattern):
+                if p.is_file():
+                    candidates[p] = p.stat().st_mtime
+        except OSError as exc:  # pragma: no cover
+            log(f"[cleanup] 列出备份失败，跳过: {exc}")
+    baks = sorted(candidates, key=lambda p: candidates[p], reverse=True)
     removed = 0
     for old in baks[max(keep, 1):]:
         try:
