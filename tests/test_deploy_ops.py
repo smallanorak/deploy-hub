@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import cleanup  # noqa: E402
-from app.deployers import _atomic_copy  # noqa: E402
+from app.deployers import _atomic_copy, rollback  # noqa: E402
 
 
 class BakRotationTest(unittest.TestCase):
@@ -105,6 +105,56 @@ class LogPruneTest(unittest.TestCase):
             d = Path(tmp)
             (d / "a.log").write_text("a")
             self.assertEqual(cleanup.prune_logs(d, 14, 1, lambda _: None), 0)
+
+
+class RollbackTest(unittest.TestCase):
+    class _Ctx:
+        def __init__(self, state: dict) -> None:
+            self.service = {"healthcheck": {}}
+            self.state = state
+            self.calls: list[str] = []
+
+        def log(self, line: str) -> None:
+            pass
+
+        def exec(self, cmd: str, cwd=None) -> int:
+            self.calls.append(cmd)
+            return 0
+
+    def test_restores_backup_over_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            target, backup = d / "app.jar", d / "app.jar.bak.1"
+            target.write_bytes(b"new-build")
+            backup.write_bytes(b"last-good")
+            ctx = self._Ctx({"rollback": {"backup": str(backup), "target": str(target),
+                                          "service_name": ""}})
+
+            ok, msg = rollback(ctx)
+
+            self.assertTrue(ok, msg)
+            self.assertEqual(target.read_bytes(), b"last-good")
+            self.assertEqual(ctx.calls, [])  # 未配置 service_name 时不重启
+
+    def test_restarts_service_and_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            target, backup = d / "app.jar", d / "app.jar.bak.1"
+            target.write_bytes(b"bad")
+            backup.write_bytes(b"good")
+            ctx = self._Ctx({"rollback": {"backup": str(backup), "target": str(target),
+                                          "service_name": "faq-platform"}})
+
+            ok, _ = rollback(ctx)
+
+            self.assertTrue(ok)
+            self.assertIn("systemctl restart faq-platform", ctx.calls)
+
+    def test_no_backup_returns_failure(self):
+        ctx = self._Ctx({"rollback": {"backup": "", "target": "", "service_name": ""}})
+        ok, msg = rollback(ctx)
+        self.assertFalse(ok)
+        self.assertIn("没有可用的上一版备份", msg)
 
 
 if __name__ == "__main__":
