@@ -13,8 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import cleanup  # noqa: E402
+from app import cleanup, notify  # noqa: E402
 from app.deployers import _atomic_copy, rollback  # noqa: E402
+from app.settings import settings  # noqa: E402
 
 
 class BakRotationTest(unittest.TestCase):
@@ -155,6 +156,61 @@ class RollbackTest(unittest.TestCase):
         ok, msg = rollback(ctx)
         self.assertFalse(ok)
         self.assertIn("没有可用的上一版备份", msg)
+
+
+class LegacyDirTest(unittest.TestCase):
+    def test_keeps_latest_and_removes_old_legacy_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            web = parent / "tcm-web"
+            web.mkdir()
+            now = time.time()
+            for i in range(3):
+                d = parent / f"tcm-web.legacy-2026121{i}"
+                d.mkdir()
+                os.utime(d, (now - (3 - i) * 60, now - (3 - i) * 60))
+
+            removed = cleanup.prune_legacy_dirs(web, 1, lambda _: None)
+
+            left = sorted(p.name for p in parent.glob("tcm-web.legacy-*"))
+            self.assertEqual(removed, 2)
+            self.assertEqual(left, ["tcm-web.legacy-20261212"])
+
+    def test_no_legacy_is_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            web = Path(tmp) / "web"
+            web.mkdir()
+            self.assertEqual(cleanup.prune_legacy_dirs(web, 3, lambda _: None), 0)
+
+
+class NotifyPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self._raw = settings.raw
+
+    def tearDown(self):
+        settings.raw = self._raw
+
+    def test_no_webhook_means_silent(self):
+        settings.raw = {"server": {}}
+        self.assertFalse(notify.should_send("failed"))
+
+    def test_default_only_notifies_non_success(self):
+        settings.raw = {"server": {"notify_webhook": "http://127.0.0.1:9/hook"}}
+        self.assertTrue(notify.should_send("failed"))
+        self.assertTrue(notify.should_send("cancelled"))
+        self.assertFalse(notify.should_send("success"))
+
+    def test_all_mode_notifies_success(self):
+        settings.raw = {"server": {"notify_webhook": "http://x/hook", "notify_on": "all"}}
+        self.assertTrue(notify.should_send("success"))
+
+    def test_off_mode_disables_even_failures(self):
+        settings.raw = {"server": {"notify_webhook": "http://x/hook", "notify_on": "off"}}
+        self.assertFalse(notify.should_send("failed"))
+
+    def test_unreachable_webhook_does_not_raise(self):
+        settings.raw = {"server": {"notify_webhook": "http://127.0.0.1:9/hook"}}
+        self.assertFalse(notify.send({"status": "failed"}))
 
 
 if __name__ == "__main__":

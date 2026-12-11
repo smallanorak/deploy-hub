@@ -16,7 +16,8 @@
 - **失败自动回滚**：健康检查不通过时，用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤。
 - **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。
 - **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`。
-- **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 按 `keep_count` 轮转；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
+- **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 按 `keep_count` 轮转；symlink 切换留下的 `*.legacy-*` 实体目录同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
+- **结果通知**：配置 `server.notify_webhook` 后，发布结束推送一条 JSON（服务名、状态、commit、耗时、错误），默认只推失败，`notify_on: all` 可改成全量；推送失败只写日志，不影响发布。
 - **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 后所有 API 与页面请求需带 `Authorization: Bearer <token>`。
 - **远程执行预留**：`app/executor.py` 定义了 `Executor` 抽象，本机 `LocalExecutor` 已实现，`RemoteSshExecutor` 占位待扩展，本期不启用。
 
@@ -31,8 +32,9 @@ deploy-hub/
 │   ├── events.py      # 按 deploy_id 内存广播
 │   ├── executor.py    # Executor ABC + LocalExecutor（SSH 预留）
 │   ├── runner.py      # 流水线编排、全局串行锁、取消
-│   ├── deployers.py   # jar / docker / static 部署 + 健康检查
-│   └── cleanup.py     # 目录轮转、docker 镜像轮转
+│   ├── deployers.py   # jar / docker / static 部署 + 预检 + 健康检查 + 回滚
+│   ├── notify.py      # 发布结果 webhook 通知
+│   └── cleanup.py     # 目录/备份/日志/legacy 轮转、docker 镜像轮转
 ├── web/               # 原生 HTML/CSS/JS 单页，无框架无构建
 ├── config/
 │   ├── services.yaml        # 可入库的服务模板（禁止写密钥）
@@ -101,6 +103,15 @@ python -m unittest tests.test_deploy_ops -v   # 备份轮转、原子替换、�
 | `data_dir` / `workspace_dir` / `releases_dir` | `./data` 等 | 记录库、git 工作区、版本归档目录 |
 | `log_keep_days` | `14` | 发布日志保留天数 |
 | `log_keep_min` | `50` | 无论多旧，至少保留最近这么多份日志 |
+| `notify_webhook` | 空 | 发布结果推送地址，留空即关闭 |
+| `notify_on` | `failure` | `failure`=只推失败/取消；`all`=全部；`off`=关闭 |
+
+`notify_webhook` 收到的报文：
+
+```json
+{"source":"deploy-hub","event":"deployed","service":"faq-platform","deploy_id":"d6f48c03f43f",
+ "status":"success","branch":"main","commit":"f053e427...","duration_ms":182340,"error":null}
+```
 
 ## 发布流程与保护
 
@@ -114,7 +125,7 @@ python -m unittest tests.test_deploy_ops -v   # 备份轮转、原子替换、�
 | `deploy` | jar：备份旧包 → 原子替换 → `systemctl restart` | 旧包保留，可人工回退 |
 | `healthcheck` | 按 `healthcheck.timeout_sec/interval_sec` 轮询 | 触发 `rollback` |
 | `rollback` | 还原 `app.jar.bak.*` 并重启，再跑一次健康检查 | 步骤标红，日志里写明备份文件名 |
-| `cleanup` | 版本目录、`install_dir` 备份、发布日志三处轮转 | 只影响磁盘占用 |
+| `cleanup` | 版本目录、`install_dir` 备份、`*.legacy-*` 静态目录、发布日志四处轮转 | 只影响磁盘占用 |
 
 jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以即使目标文件属主是 root、平台以普通用户运行，
 只要**目录**可写就能替换；目录也不可写时，预检阶段会直接给出：

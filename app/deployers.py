@@ -368,6 +368,9 @@ def deploy_static(ctx: DeployCtx) -> tuple[bool, str]:
         os.symlink(str(ctx.version_dir), str(tmp_link))
         os.replace(str(tmp_link), str(web_root))
         ctx.log(f"[static] 软链已切换 {web_root} -> {ctx.version_dir.name}")
+        removed = cleanup.prune_legacy_dirs(web_root, int(svc.get("keep_count", 3)), ctx.log)
+        if removed:
+            ctx.log(f"[static] 清理历史实体目录 {removed} 份")
         return True, f"静态文件已发布（{copied} 个文件，版本 {ctx.version_dir.name}）"
 
     web_root.mkdir(parents=True, exist_ok=True)

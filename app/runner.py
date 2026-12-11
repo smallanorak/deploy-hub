@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import db, events
+from . import db, events, notify
 from .cleanup import prune_logs, rotate_dirs
 from .deployers import DISPATCH, PREFLIGHT, ROLLBACK, wait_health
 from .executor import build_executor
@@ -194,6 +194,18 @@ class Runner:
         finally:
             duration = int((time.time() - started) * 1000)
             db.finish_deploy(deploy_id, status, commit, duration, error)
+            # 通知放在收尾前发：日志已落盘，推送失败也只影响这一行提示
+            if notify.should_send(status):
+                notify.send({
+                    "event": "deployed",
+                    "service": service["name"],
+                    "deploy_id": deploy_id,
+                    "status": status,
+                    "branch": use_branch,
+                    "commit": commit,
+                    "duration_ms": duration,
+                    "error": error,
+                }, log)
             closed = True
             logf.close()
             self._cancels.pop(deploy_id, None)

@@ -19,6 +19,29 @@ def rotate_dirs(base: Path, keep: int, log: Callable[[str], None]) -> None:
         _rmtree(old, log)
 
 
+def prune_legacy_dirs(web_root: Path, keep: int, log: Callable[[str], None]) -> int:
+    """清理 symlink 切换时留下的 <web_root>.legacy-<时间戳> 目录。
+
+    web_root 从实体目录改成软链时会留一份老内容；不清理的话，一次前端改版就是
+    一整个 dist 目录堆在 /var/www 下。
+    """
+    if not web_root.parent.exists():
+        return 0
+    pattern = f"{web_root.name}.legacy-*"
+    try:
+        legacy = [p for p in web_root.parent.glob(pattern) if p.is_dir()]
+    except OSError as exc:  # pragma: no cover
+        log(f"[cleanup] 列出 {pattern} 失败，跳过: {exc}")
+        return 0
+    legacy.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    removed = 0
+    for old in legacy[max(keep, 1):]:
+        log(f"[cleanup] 删除历史静态目录 {old.name}（保留最近 {keep} 份）")
+        _rmtree(old, log)
+        removed += 1
+    return removed
+
+
 def _rmtree(path: Path, log: Callable[[str], None]) -> None:
     import shutil
     try:
