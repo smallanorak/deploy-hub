@@ -27,6 +27,47 @@ def _rmtree(path: Path, log: Callable[[str], None]) -> None:
         log(f"[cleanup] 删除 {path} 失败: {exc}")
 
 
+def prune_bak_files(install_dir: Path, keep: int, log: Callable[[str], None]) -> int:
+    """清理 install_dir 下的 app.jar.bak.<ts>，保留最近 keep 份。
+
+    releases 目录有轮转，装在 install_dir 的备份以前没人管，一次一个 50MB，几个月就是几百 MB。
+    """
+    try:
+        baks = sorted(install_dir.glob("app.jar.bak.*"),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError as exc:  # pragma: no cover
+        log(f"[cleanup] 列出备份失败，跳过: {exc}")
+        return 0
+    removed = 0
+    for old in baks[max(keep, 1):]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError as exc:
+            log(f"[cleanup] 删除备份 {old.name} 失败: {exc}")
+    return removed
+
+
+def prune_logs(log_dir: Path, keep_days: int, min_keep: int,
+               log: Callable[[str], None]) -> int:
+    """按天数清理发布日志，但至少保留最近 min_keep 份，避免把排障依据删光。"""
+    if keep_days <= 0 or not log_dir.exists():
+        return 0
+    import time as _time
+    now = _time.time()
+    files = sorted(log_dir.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+    removed = 0
+    for path in files[min_keep:]:
+        try:
+            if now - path.stat().st_mtime < keep_days * 86400:
+                continue
+            path.unlink()
+            removed += 1
+        except OSError as exc:  # pragma: no cover
+            log(f"[cleanup] 删除日志 {path.name} 失败: {exc}")
+    return removed
+
+
 def prune_docker_images(patterns: list[str], keep: int,
                        log: Callable[[str], None],
                        run: Optional[Callable[[str], int]] = None) -> None:

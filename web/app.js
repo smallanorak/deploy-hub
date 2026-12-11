@@ -16,7 +16,7 @@
     docker: { label: "docker", cls: "type-docker" },
     static: { label: "static", cls: "type-static" }
   };
-  var STEP_ORDER = ["checkout", "build", "deploy", "healthcheck", "cleanup"];
+  var STEP_ORDER = ["checkout", "preflight", "build", "deploy", "healthcheck", "rollback", "cleanup"];
 
   // 「新增服务」弹窗的默认模板：一条能直接跑起来的 jar 服务，改名字/端口/产物即可
   var SERVICE_TEMPLATE = [

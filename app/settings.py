@@ -45,6 +45,9 @@ class Settings:
         self.data_dir = self._resolve(server.get("data_dir", "./data"))
         self.workspace_dir = self._resolve(server.get("workspace_dir", "./workspace"))
         self.releases_dir = self._resolve(server.get("releases_dir", "./releases"))
+        # 发布日志保留策略：超过 keep_days 天且超出 keep_min 份的部分才会被清理
+        self.log_keep_days = int(server.get("log_keep_days", 14))
+        self.log_keep_min = int(server.get("log_keep_min", 50))
         for d in (self.data_dir, self.workspace_dir, self.releases_dir,
                   self.data_dir / "logs"):
             d.mkdir(parents=True, exist_ok=True)

@@ -10,10 +10,13 @@
 
 - **三种部署形态**：`jar`（systemd / nohup 裸跑）、`docker`（docker compose）、`static`（静态文件同步到 web_root）。
 - **服务配置化**：git 地址/分支、构建命令、产物路径、部署形态、端口、保留份数、健康检查全部在 `config/services.yaml` 声明。
-- **串行流水线**：checkout → build → deploy → healthcheck → cleanup，全局一把锁，同时只跑一个发布；支持取消。
+- **串行流水线**：checkout → preflight → build → deploy → healthcheck →（rollback）→ cleanup，全局一把锁，同时只跑一个发布；支持取消。
+- **发布前预检**：构建之前先查目标目录是否可写、systemd 单元是否存在、磁盘余量是否够新包的三倍，权限/路径问题 1 秒内暴露，不用等构建完才失败。
+- **原子落包**：jar 先写同目录临时文件再 `os.replace`，不会出现「写了 20MB 的半包」；属主异常时给出可直接执行的 `chown` 提示。
+- **失败自动回滚**：健康检查不通过时，用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤。
 - **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。
 - **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`。
-- **版本轮转**：jar/static 按目录保留最近 N 份；docker 镜像按标签保留最近 N 个，旧版本自动清理。
+- **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 按 `keep_count` 轮转；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
 - **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 后所有 API 与页面请求需带 `Authorization: Bearer <token>`。
 - **远程执行预留**：`app/executor.py` 定义了 `Executor` 抽象，本机 `LocalExecutor` 已实现，`RemoteSshExecutor` 占位待扩展，本期不启用。
 
@@ -37,7 +40,7 @@ deploy-hub/
 ├── deploy/            # systemd / nginx 样例
 ├── scripts/           # 双仓推送脚本
 ├── docs/LINUX_DEPLOY.md  # 云服务器部署手册
-├── tests/smoke_test.py   # 本地真实 uvicorn 冒烟测试
+├── tests/               # smoke_test.py 全链路冒烟；test_deploy_ops.py 轮转/原子替换单测
 ├── requirements.txt
 └── .env.example
 ```
@@ -60,7 +63,8 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 9900
 本地冒烟测试（需先起 uvicorn）：
 
 ```powershell
-python tests/smoke_test.py
+python tests/smoke_test.py          # 全链路：触发、并发拒绝、日志回放、串行
+python -m unittest tests.test_deploy_ops -v   # 备份轮转、原子替换、日志清理
 ```
 
 ## 服务配置
@@ -89,6 +93,37 @@ python tests/smoke_test.py
 
 > systemd 形态说明：平台负责「拷新 jar 到 install_dir/app.jar + 重启单元」，数据库连接串、密钥、
 > JAVA_OPTS 由该服务自己的 systemd 单元 EnvironmentFile（如 `/etc/faq-platform/env`）提供，平台不代填。
+
+服务端全局项（`server` 段，`services.local.yaml` 可覆盖）：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `data_dir` / `workspace_dir` / `releases_dir` | `./data` 等 | 记录库、git 工作区、版本归档目录 |
+| `log_keep_days` | `14` | 发布日志保留天数 |
+| `log_keep_min` | `50` | 无论多旧，至少保留最近这么多份日志 |
+
+## 发布流程与保护
+
+每次发布按固定六段执行，任何一段失败都会立刻终止，后续阶段不再跑：
+
+| 阶段 | 做什么 | 失败后果 |
+|---|---|---|
+| `checkout` | `ls-remote` 预读远端提交，fetch 后强制对齐；提交不一致直接中止 | 不会用旧代码发布 |
+| `preflight` | 目标目录可写性、`app.jar` 属主、磁盘余量、systemd 单元存在性 | 1 秒内报出具体路径与修复命令 |
+| `build` | 执行 `build.command`，产物必须存在 | 不触碰线上文件 |
+| `deploy` | jar：备份旧包 → 原子替换 → `systemctl restart` | 旧包保留，可人工回退 |
+| `healthcheck` | 按 `healthcheck.timeout_sec/interval_sec` 轮询 | 触发 `rollback` |
+| `rollback` | 还原 `app.jar.bak.*` 并重启，再跑一次健康检查 | 步骤标红，日志里写明备份文件名 |
+| `cleanup` | 版本目录、`install_dir` 备份、发布日志三处轮转 | 只影响磁盘占用 |
+
+jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以即使目标文件属主是 root、平台以普通用户运行，
+只要**目录**可写就能替换；目录也不可写时，预检阶段会直接给出：
+
+```
+发布前检查未通过：发布目录不可写：/opt/apps/faq（检查属主与权限）
+```
+
+需要人工修复时按提示执行 `sudo chown -R $(id -un):$(id -gn) /opt/apps/faq` 即可，不必每次都 chown 单个 jar。
 
 ## API 一览
 

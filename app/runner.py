@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import db, events
-from .cleanup import rotate_dirs
-from .deployers import DISPATCH, wait_health
+from .cleanup import prune_logs, rotate_dirs
+from .deployers import DISPATCH, PREFLIGHT, ROLLBACK, wait_health
 from .executor import build_executor
 from .settings import settings
 
@@ -100,6 +100,8 @@ class Runner:
             version_dir=settings.releases_dir / service["name"] / datetime.now(
                 timezone.utc).strftime("%Y%m%d-%H%M%S"),
             env=dict(service.get("env", {}) or {}),
+            # 跨阶段传递：deploy 阶段登记回滚所需信息，healthcheck 失败时消费
+            state={},
         )
         status = "success"
         commit: Optional[str] = None
@@ -115,7 +117,20 @@ class Runner:
                     "（确认改动是否已推到平台配置的远端）")
             await events.publish(deploy_id, "commit", commit or "")
 
-            # 2) build
+            # 2) preflight：先确认目标目录可写、单元存在、磁盘够，避免构建完才发现权限问题
+            pre_fn = PREFLIGHT.get(service["deploy_type"])
+            if pre_fn:
+                await self._publish_step(deploy_id, "preflight", "running", db.now_iso(), None, "")
+                ok, msg = await asyncio.to_thread(pre_fn, _CtxAdapter(ctx, log, exec_sync))
+                db.add_step(deploy_id, "preflight", "success" if ok else "failed",
+                            db.now_iso(), db.now_iso(), msg)
+                await self._publish_step(deploy_id, "preflight", "success" if ok else "failed",
+                                         None, db.now_iso(), msg)
+                if not ok:
+                    raise RuntimeError(f"发布前检查未通过：{msg}")
+                log(f"[preflight] {msg}")
+
+            # 3) build
             build = service.get("build", {}) or {}
             if not build.get("skip", False):
                 await self._stage(deploy_id, "build", log,
@@ -123,7 +138,7 @@ class Runner:
             else:
                 log("[build] 已配置 skip，跳过构建")
 
-            # 3) deploy
+            # 4) deploy
             deploy_fn = DISPATCH[service["deploy_type"]]
             await self._publish_step(deploy_id, "deploy", "running", db.now_iso(), None, "")
             ok, msg = await asyncio.to_thread(deploy_fn, _CtxAdapter(ctx, log, exec_sync))
@@ -135,7 +150,7 @@ class Runner:
                 raise RuntimeError(msg)
             log(f"[deploy] {msg}")
 
-            # 4) healthcheck
+            # 5) healthcheck（失败则回滚上一版）
             await self._publish_step(deploy_id, "healthcheck", "running", db.now_iso(), None, "")
             ok, msg = await asyncio.to_thread(wait_health, _CtxAdapter(ctx, log, exec_sync))
             db.add_step(deploy_id, "healthcheck", "success" if ok else "failed",
@@ -143,12 +158,30 @@ class Runner:
             await self._publish_step(deploy_id, "healthcheck", "success" if ok else "failed",
                                      None, db.now_iso(), msg)
             if not ok:
+                rollback_fn = ROLLBACK.get(service["deploy_type"])
+                if rollback_fn and ctx.state.get("rollback"):
+                    log(f"[rollback] 健康检查未通过（{msg}），开始回滚上一版本")
+                    await self._publish_step(deploy_id, "rollback", "running",
+                                             db.now_iso(), None, "")
+                    rb_ok, rb_msg = await asyncio.to_thread(
+                        rollback_fn, _CtxAdapter(ctx, log, exec_sync))
+                    db.add_step(deploy_id, "rollback", "success" if rb_ok else "failed",
+                                db.now_iso(), db.now_iso(), rb_msg)
+                    await self._publish_step(deploy_id, "rollback",
+                                             "success" if rb_ok else "failed",
+                                             None, db.now_iso(), rb_msg)
+                    raise RuntimeError(f"{msg}；{rb_msg}")
                 raise RuntimeError(msg)
 
-            # 5) cleanup 轮转
+            # 6) cleanup 轮转
             keep = int(service.get("keep_count", 3))
             if service["deploy_type"] in ("jar", "static"):
                 rotate_dirs(settings.releases_dir / service["name"], keep, log)
+            log_removed = prune_logs(settings.data_dir / "logs",
+                                     int(getattr(settings, "log_keep_days", 14)),
+                                     int(getattr(settings, "log_keep_min", 50)), log)
+            if log_removed:
+                log(f"[cleanup] 清理过期发布日志 {log_removed} 份")
             db.add_step(deploy_id, "cleanup", "success", db.now_iso(), db.now_iso(),
                         f"保留最近 {keep} 份")
             await self._publish_step(deploy_id, "cleanup", "success", None, db.now_iso(),
@@ -335,6 +368,7 @@ class _CtxAdapter:
         self.repo_dir = ctx.repo_dir
         self.version_dir = ctx.version_dir
         self.env = ctx.env
+        self.state = getattr(ctx, "state", {})
         self._log = log
         self._exec = exec_sync
 
