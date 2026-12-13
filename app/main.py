@@ -299,13 +299,25 @@ def service_releases(name: str, _: User = Depends(VIEWER)):
         raise HTTPException(404, "服务不存在")
     rows = db.success_deploys(name, limit=20)
     current_artifact = rows[0]["artifact"] if rows else None
+    releases = [{**r, "is_current": r["artifact"] == current_artifact} for r in rows]
+
+    # docker 回滚依赖历史镜像还在本地（prune 会按 keep_count 删）。这里一次性查清，
+    # 页面上把已清理的版本标出来，免得点了才报"docker tag 失败"。
+    if svc.get("deploy_type") == "docker":
+        from .deployers import docker_image_available
+        ids = [str(r["artifact"]).split("|", 1)[1]
+               for r in releases if r.get("artifact") and "|" in str(r["artifact"])]
+        alive = docker_image_available(ids)
+        for r in releases:
+            art = str(r.get("artifact") or "")
+            if "|" in art:
+                r["available"] = alive.get(art.split("|", 1)[1], True)
+
     return {
         "service": name,
         "deploy_type": svc.get("deploy_type"),
         "rollback_supported": svc.get("deploy_type") in ("jar", "static", "docker"),
-        "releases": [
-            {**r, "is_current": r["artifact"] == current_artifact} for r in rows
-        ],
+        "releases": releases,
     }
 
 

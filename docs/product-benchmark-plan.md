@@ -391,3 +391,42 @@ P0 上线后暴露的三个尾巴，逐个处理：
 新增测试 `tests/test_notify.py`（16 条）：渠道合并（新旧字段、单条 dict、缺 url 跳过、未知类型回落 generic）、飞书/钉钉签名拼装、`when` 策略、地址打码、自检的 200-但-code-非0、5xx、网络异常、按类型过滤。
 
 判读：通知自检是「配完立刻能验证」的关键一环，否则通知渠道只有在真发布失败时才暴露问题，等于没有。
+
+## 17. 代码审查与加固（2026-12-13，第三轮）
+
+停了推送，先做一轮本地审查。下面是审出来的问题与处理口径。
+
+### 17.1 已修
+
+| 问题 | 风险 | 处理 |
+|---|---|---|
+| `/api/services/{name}/yaml` 只要 viewer | 导出的 YAML 带 `webhook.secret`，只读账号等于拿到仓库侧密钥 | 接口提权到 admin；页面「编辑」本来就只对 admin 显示 |
+| webhook 先 `await body()` 再判 256KB | 大包请求整个读进内存 | 先看 `Content-Length`，超限直接 413 |
+| 回滚快照不参与轮转 | `app.jar.pre-rollback.*`、`<web_root>.pre-rollback-*` 只增不减 | 并入 `keep_count` 轮转，新增 `.new-*` 清理 |
+| 通知在 worker 收尾里串行发 | 三个渠道都超时会把队列堵十几秒 | 先推终止事件、释放 worker，再在线程池发；结果只追加到日志 |
+| `_execute` 前半段抛错不复位 `_current_id` | 引擎永久"忙"，后续任务全堵 | `_loop` 兜底复位 |
+| `events.publish` 阻塞写队列 | 慢订阅者（队列满 1000）反向卡住发布 | `put_nowait` + `QueueFull` 丢弃；退订清空 key |
+| `meta.auth_enabled` 只看环境变量 token | 只配 `users` 时前端不显示令牌框 | 改用 `auth.auth_required()` |
+| SQLite 默认无 WAL | 并发轮询偶发 `database is locked` | `journal_mode=WAL` + `busy_timeout=5000` |
+| `reload()` 只换配置不刷新运行期字段 | 改了 `queue_max` 要重启才生效 | `_refresh_runtime()` 热更新队列上限、日志/审计保留、`public_base_url` |
+| 前端每 5 秒轮询失败都弹 toast | 断网时一直弹 | 加 `metaError`，只弹一次；实测 16 秒内 1 次（改前 3 次） |
+
+### 17.2 本轮新增加固
+
+**静态 copy 模式改为原子切换。** 原实现直接往 `web_root` 里覆盖、先删后铺，中途失败会留半个站点甚至空站。现在统一走 `_swap_static_tree()`：整棵复制到同级 `.new-<ts>` → 原目录 rename 成 `.pre-rollback-<ts>` → 新目录 rename 成 `web_root`。两次 rename 都是同盘操作，最坏情况只多一个临时目录，线上仍是旧内容；顺带能带走上一版残留的旧文件（原实现只覆盖同名文件）。回滚走的也是同一个函数。
+
+切换目录名精确到秒，同一秒内连发两次会撞名——Windows 上往已存在目录 rename 直接报"拒绝访问"，已加 `_unique_sibling()` 补 `-1/-2` 后缀。这个坑是本地冒烟连发两次时踩出来的，不是推演。
+
+**docker 回滚目标可用性。** `keep_count` 会把旧镜像 prune 掉，但版本列表照样列出来，点回滚才报 `docker tag 失败`。`/api/services/{name}/releases` 现在对 docker 服务额外跑一次 `docker images --no-trunc`（按 ID 前缀比对，一次调用查完全部版本），给每条记录补 `available`；前端把不可用的标「镜像已清理」并置灰按钮，hover 提示重新发布。docker 不可用或超时返回空字典，按可用处理，不会误报。
+
+### 17.3 审查结论：不改
+
+- **SSE 令牌不进 URL**：前端用的是 `fetch` + `Authorization` 头（`streamDeploy`），不是 `EventSource`，所以后端不需要发短期 ticket。唯一会进 nginx access log 的是「`?token=` 直接打开页面」这条便捷入口，属已知取舍；在意的话在 nginx 侧把 `$request` 换成 `$uri` 记录。
+- **`/api/services/{name}` 保留 viewer**：`env` 整段剔除、`webhook.secret` 打码，没有更多可泄的字段。
+- **数据库不存 env**：`deploys` 表只有 id/服务/分支/状态/日志路径等，发布参数不进库，历史记录不会回显密钥。
+
+### 17.4 本轮测试
+
+`python -m unittest discover -s tests`：83 条通过（新增 5 条：静态树切换 3 条、docker 镜像可用性 2 条）。本地冒烟连发两次 + 回滚通过，`data/webdemo` 只剩当次产物，`.pre-rollback-*` 按 `keep_count` 稳定在 4 份。
+
+冒烟脚本也顺手修了一处脆弱点：`keep_count` 小的服务连发两次后，上一版目录可能已被轮转，脚本原先固定取第一个非当前版本会误报失败；现在顺着列表最多试 3 个，遇到"版本目录已被轮转清理"就换下一个。

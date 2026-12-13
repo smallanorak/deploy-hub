@@ -887,6 +887,20 @@ code, pre, .mono { font-family: var(--font-mono); }
   font-size: 11px;
 }
 
+/* 回滚目标已失效（docker 镜像被轮转清理） */
+.tag-warn {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--warn-bg, #fef3c7);
+  color: var(--warn-fg, #92400e);
+  font-size: 11px;
+}
+
+.release-row--gone .commit { color: var(--text-muted); }
+
 /* 卡片上的排队/进行中提示条 */
 .card-active {
   display: flex;

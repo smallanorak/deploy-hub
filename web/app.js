@@ -1002,21 +1002,24 @@ function findService(name) {
       }
       els.releasesList.innerHTML = "";
       data.releases.forEach(function (r) {
+        var gone = r.available === false;
         var row = document.createElement("div");
-        row.className = "release-row";
+        row.className = "release-row" + (gone ? " release-row--gone" : "");
         row.innerHTML =
           '<div class="release-main">' +
             '<code class="commit">' + esc(shortCommit(r.commit)) + "</code>" +
             '<span class="muted">' + esc(fmtTime(r.started_at)) + "</span>" +
             (r.mode === "rollback" ? '<span class="tag-auto">回滚产物</span>' : "") +
             (r.is_current ? '<span class="tag-cur">当前线上</span>' : "") +
+            (gone ? '<span class="tag-warn">镜像已清理</span>' : "") +
           "</div>" +
           '<div class="release-side">' +
             '<code class="chip">' + esc(r.artifact) + "</code>" +
             '<button type="button" class="btn btn-ghost btn-small">回滚</button>' +
           "</div>";
         var btn = row.querySelector("button");
-        if (r.is_current || !canDo("operator")) btn.disabled = true;
+        if (r.is_current || gone || !canDo("operator")) btn.disabled = true;
+        if (gone) btn.title = "该版本镜像已被轮转清理，无法回滚；请重新发布一次";
         btn.addEventListener("click", function () { rollbackTo(name, r.id); });
         els.releasesList.appendChild(row);
       });
