@@ -834,6 +834,124 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 .muted { color: var(--text-muted); }
 
+/* ---------- 队列 / 身份 / 回滚 / 审计（v0.2 新增） ---------- */
+.queue-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--pending-bg);
+  color: var(--pending);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono);
+}
+.user-chip.role-admin { color: #1e40af; border-color: #c7d7fb; background: var(--primary-soft); }
+.user-chip.role-operator { color: #0e7490; border-color: #bfe6f0; background: #e3f4f8; }
+
+.card-badges { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.tag-auto {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 11px;
+  vertical-align: middle;
+}
+
+.tag-cur {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 11px;
+}
+
+/* 卡片上的排队/进行中提示条 */
+.card-active {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  background: var(--pending-bg);
+  color: var(--pending);
+}
+.card-active--running { background: var(--running-bg); color: var(--running); }
+.card-active--queued .st-dot,
+.card-active--pending .st-dot { background: var(--pending); }
+.card-active--running .st-dot { background: var(--running); }
+.card--queued::before,
+.card--pending::before { background: var(--pending); }
+
+.readonly-hint { font-size: var(--fs-xs); }
+
+/* 版本列表 */
+.releases-list {
+  max-height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  margin-bottom: var(--sp-16);
+}
+.release-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.release-row:last-child { border-bottom: none; }
+.release-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.release-side { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+/* 详情抽屉里的操作区 */
+.drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  padding: var(--sp-8) var(--sp-24);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  flex-wrap: wrap;
+}
+
+/* 审计列表 */
+.audit-list { display: flex; flex-direction: column; gap: 10px; }
+.audit-row {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: #fff;
+}
+.audit-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); }
+.audit-time { color: var(--text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.audit-detail { margin-top: 4px; font-size: var(--fs-xs); color: var(--text); word-break: break-all; }
+.audit-ip { margin-top: 2px; font-size: 11px; color: var(--text-dim); font-family: var(--font-mono); }
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 1100px) {
   .grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }

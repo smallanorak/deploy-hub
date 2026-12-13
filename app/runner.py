@@ -1,4 +1,8 @@
-"""发布编排：checkout → build → deploy → healthcheck → cleanup，全局串行。"""
+"""发布编排：checkout → preflight → build → deploy → healthcheck → cleanup。
+
+并发模型：单 worker 串行执行，新任务先入队（status=queued），不再直接拒绝。
+回滚是另一条路径（mode=rollback）：跳过 checkout/build，直接把历史上某个版本落回去。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -10,15 +14,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import db, events, notify
+from . import auth, db, events, notify
 from .cleanup import prune_logs, rotate_dirs
-from .deployers import DISPATCH, PREFLIGHT, ROLLBACK, wait_health
+from .deployers import DISPATCH, PREFLIGHT, ROLLBACK, rollback_to_release, wait_health
 from .executor import build_executor
 from .settings import settings
 
 
 class BusyError(Exception):
+    """历史遗留异常类型：队列化之后不再由 trigger 抛出，保留给旧调用方 import。"""
+
+
+class QueueFullError(Exception):
     pass
+
+
+class DuplicateError(Exception):
+    """同一服务同一 commit 已在队列或正在执行。"""
 
 
 # 出网不稳时让 git 自己断：连续 30 秒低于 1KB/s 即中止，避免挂几分钟
@@ -27,9 +39,14 @@ GIT_NET_OPTS = "-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30"
 
 class Runner:
     def __init__(self) -> None:
-        self._lock = asyncio.Lock()
+        self._queue: list[dict[str, Any]] = []
+        self._queued: dict[str, dict[str, Any]] = {}
         self._current_id: Optional[str] = None
         self._cancels: dict[str, threading.Event] = {}
+        self._wake = asyncio.Event()
+        self._worker: Optional[asyncio.Task] = None
+
+    # ---------------- 队列 ----------------
 
     @property
     def busy(self) -> bool:
@@ -39,36 +56,134 @@ class Runner:
     def current_id(self) -> Optional[str]:
         return self._current_id
 
+    @property
+    def queue_len(self) -> int:
+        return len(self._queue)
+
+    @property
+    def queue_max(self) -> int:
+        return max(1, int(getattr(settings, "queue_max", 20) or 20))
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        now = time.time()
+        out = []
+        for idx, item in enumerate(self._queue, start=1):
+            out.append({
+                "deploy_id": item["deploy_id"],
+                "service": item["service"]["name"],
+                "branch": item["branch"],
+                "trigger": item["trigger"],
+                "actor": item.get("actor") or "",
+                "position": idx,
+                "waited_sec": int(now - item.get("enqueued_at", now)),
+            })
+        return out
+
+    def start(self) -> None:
+        """启动常驻 worker；在 event loop 里调用一次即可，重复调用无副作用。"""
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._loop())
+
+    async def _loop(self) -> None:
+        while True:
+            if not self._queue:
+                self._wake.clear()
+                await self._wake.wait()
+                continue
+            item = self._queue.pop(0)
+            self._queued.pop(item["deploy_id"], None)
+            if item.get("cancelled"):
+                continue
+            try:
+                await self._execute(item)
+            except Exception as exc:  # worker 不能死：出问题时落库并继续消费
+                db.finish_deploy(item["deploy_id"], "failed", None, 0, f"内部错误：{exc}")
+
+    def _identity(self, service: dict, branch: str, commit: str) -> str:
+        return f"{service['name']}|{branch}|{commit}"
+
+    async def trigger(self, service: dict[str, Any], trigger: str,
+                      branch: Optional[str] = None, actor: str = "",
+                      commit: str = "", mode: str = "deploy",
+                      parent_id: Optional[str] = None) -> dict[str, Any]:
+        """入队并立即返回，不阻塞请求。"""
+        self.start()
+        use_branch = (branch or (service.get("git") or {}).get("branch") or "main").strip()
+
+        # 同服务、同分支、同 commit 只排一次（commit 为空时不做去重）
+        for item in self._queue:
+            if (item["service"]["name"] == service["name"]
+                    and item["branch"] == use_branch
+                    and commit and item.get("commit") == commit):
+                return {"deploy_id": item["deploy_id"], "duplicate": True,
+                        "position": self._queue.index(item) + 1, "branch": use_branch}
+        if commit and self.busy:
+            row = db.get_deploy(self._current_id) if self._current_id else None
+            if row and row.get("service_name") == service["name"] and (row.get("commit") or "") == commit:
+                return {"deploy_id": self._current_id, "duplicate": True,
+                        "position": self.queue_len + 1, "branch": use_branch}
+
+        if len(self._queue) >= self.queue_max:
+            raise QueueFullError(f"队列已满（{self.queue_max} 个等待），请等前面的发布结束")
+
+        deploy_id = uuid.uuid4().hex[:12]
+        db.create_deploy(deploy_id, service["name"], trigger, use_branch,
+                         status="queued", actor=actor, mode=mode, parent_id=parent_id,
+                         commit=commit or None)
+        item = {
+            "deploy_id": deploy_id,
+            "service": service,
+            "trigger": trigger,
+            "branch": use_branch,
+            "actor": actor,
+            "commit": commit,
+            "mode": mode,
+            "parent_id": parent_id,
+            "enqueued_at": time.time(),
+            "cancelled": False,
+        }
+        self._queue.append(item)
+        self._queued[deploy_id] = item
+        self._wake.set()
+        return {"deploy_id": deploy_id, "duplicate": False,
+                "position": len(self._queue), "branch": use_branch}
+
     def cancel(self, deploy_id: str) -> bool:
+        # 1) 排队中的：直接摘掉
+        item = self._queued.get(deploy_id)
+        if item is not None:
+            item["cancelled"] = True
+            try:
+                self._queue.remove(item)
+            except ValueError:
+                pass
+            self._queued.pop(deploy_id, None)
+            db.finish_deploy(deploy_id, "cancelled", None, 0, "排队中被取消")
+            return True
+        # 2) 运行中的：置中断事件，由各阶段自行退出
         ev = self._cancels.get(deploy_id)
         if ev is None:
             return False
         ev.set()
         return True
 
-    async def trigger(self, service: dict[str, Any], trigger: str,
-                      branch: Optional[str] = None) -> str:
-        if self.busy:
-            raise BusyError(f"已有发布进行中（{self._current_id}），请等待结束后再触发")
-        deploy_id = uuid.uuid4().hex[:12]
-        self._current_id = deploy_id  # 立即置忙，避免任务调度间隙被重复触发
-        asyncio.create_task(self._run(deploy_id, service, trigger, branch))
-        return deploy_id
+    # ---------------- 执行 ----------------
 
-    async def _run(self, deploy_id: str, service: dict[str, Any], trigger: str,
-                   branch: Optional[str] = None) -> None:
-        await self._lock.acquire()
+    async def _execute(self, item: dict[str, Any]) -> None:
+        deploy_id = item["deploy_id"]
+        service = item["service"]
+        trigger = item["trigger"]
+        mode = item.get("mode") or "deploy"
         self._current_id = deploy_id
+        db.set_running(deploy_id)
+
         cancel = threading.Event()
         self._cancels[deploy_id] = cancel
         logf = db.log_path(deploy_id).open("a", encoding="utf-8")
         started = time.time()
-        # 发布时选择的分支优先，缺省回落到配置里的 git.branch
-        use_branch = (branch or (service.get("git") or {}).get("branch") or "main").strip()
-        db.create_deploy(deploy_id, service["name"], trigger, use_branch)
+        use_branch = item["branch"]
 
         loop = asyncio.get_running_loop()
-
         closed = False
 
         def log(line: str) -> None:
@@ -86,6 +201,10 @@ class Runner:
         def on_line(stream: str, line: str) -> None:
             log(f"[{stream}] {line}")
 
+        log(f"===== 任务开始：{service['name']} · {trigger}"
+            + (f" · 操作人 {item['actor']}" if item.get("actor") else "")
+            + (f" · 模式 {mode}" if mode != "deploy" else "") + " =====")
+
         def exec_sync(cmd: str, cwd: Optional[Path] = None) -> int:
             executor = build_executor(service)
             env = {**(service.get("env", {}) or {})}
@@ -100,7 +219,6 @@ class Runner:
             version_dir=settings.releases_dir / service["name"] / datetime.now(
                 timezone.utc).strftime("%Y%m%d-%H%M%S"),
             env=dict(service.get("env", {}) or {}),
-            # 跨阶段传递：deploy 阶段登记回滚所需信息，healthcheck 失败时消费
             state={},
         )
         status = "success"
@@ -108,72 +226,13 @@ class Runner:
         error: Optional[str] = None
 
         try:
-            # 1) checkout
-            await self._stage(deploy_id, "checkout", log, lambda: self._checkout(service, ctx, log, cancel))
-            commit = self._commit(ctx.repo_dir)
-            prev = db.last_success_commit(service["name"], deploy_id)
-            if prev and commit and prev == commit:
-                log(f"[checkout] 注意：本次提交 {commit[:8]} 与上次成功发布相同，代码没有更新"
-                    "（确认改动是否已推到平台配置的远端）")
-            await events.publish(deploy_id, "commit", commit or "")
-
-            # 2) preflight：先确认目标目录可写、单元存在、磁盘够，避免构建完才发现权限问题
-            pre_fn = PREFLIGHT.get(service["deploy_type"])
-            if pre_fn:
-                await self._publish_step(deploy_id, "preflight", "running", db.now_iso(), None, "")
-                ok, msg = await asyncio.to_thread(pre_fn, _CtxAdapter(ctx, log, exec_sync))
-                db.add_step(deploy_id, "preflight", "success" if ok else "failed",
-                            db.now_iso(), db.now_iso(), msg)
-                await self._publish_step(deploy_id, "preflight", "success" if ok else "failed",
-                                         None, db.now_iso(), msg)
-                if not ok:
-                    raise RuntimeError(f"发布前检查未通过：{msg}")
-                log(f"[preflight] {msg}")
-
-            # 3) build
-            build = service.get("build", {}) or {}
-            if not build.get("skip", False):
-                await self._stage(deploy_id, "build", log,
-                                  lambda: self._build(service, ctx, log, exec_sync, cancel))
+            if mode == "rollback":
+                commit = await self._run_rollback(deploy_id, service, ctx, item, log,
+                                                   exec_sync, cancel)
             else:
-                log("[build] 已配置 skip，跳过构建")
+                commit = await self._run_deploy(deploy_id, service, ctx, log, exec_sync, cancel)
 
-            # 4) deploy
-            deploy_fn = DISPATCH[service["deploy_type"]]
-            await self._publish_step(deploy_id, "deploy", "running", db.now_iso(), None, "")
-            ok, msg = await asyncio.to_thread(deploy_fn, _CtxAdapter(ctx, log, exec_sync))
-            db.add_step(deploy_id, "deploy", "success" if ok else "failed",
-                        db.now_iso(), db.now_iso(), msg)
-            await self._publish_step(deploy_id, "deploy", "success" if ok else "failed",
-                                     None, db.now_iso(), msg)
-            if not ok:
-                raise RuntimeError(msg)
-            log(f"[deploy] {msg}")
-
-            # 5) healthcheck（失败则回滚上一版）
-            await self._publish_step(deploy_id, "healthcheck", "running", db.now_iso(), None, "")
-            ok, msg = await asyncio.to_thread(wait_health, _CtxAdapter(ctx, log, exec_sync))
-            db.add_step(deploy_id, "healthcheck", "success" if ok else "failed",
-                         db.now_iso(), db.now_iso(), msg)
-            await self._publish_step(deploy_id, "healthcheck", "success" if ok else "failed",
-                                     None, db.now_iso(), msg)
-            if not ok:
-                rollback_fn = ROLLBACK.get(service["deploy_type"])
-                if rollback_fn and ctx.state.get("rollback"):
-                    log(f"[rollback] 健康检查未通过（{msg}），开始回滚上一版本")
-                    await self._publish_step(deploy_id, "rollback", "running",
-                                             db.now_iso(), None, "")
-                    rb_ok, rb_msg = await asyncio.to_thread(
-                        rollback_fn, _CtxAdapter(ctx, log, exec_sync))
-                    db.add_step(deploy_id, "rollback", "success" if rb_ok else "failed",
-                                db.now_iso(), db.now_iso(), rb_msg)
-                    await self._publish_step(deploy_id, "rollback",
-                                             "success" if rb_ok else "failed",
-                                             None, db.now_iso(), rb_msg)
-                    raise RuntimeError(f"{msg}；{rb_msg}")
-                raise RuntimeError(msg)
-
-            # 6) cleanup 轮转
+            # cleanup 轮转（回滚也清理，避免残留 .pre-rollback 越积越多）
             keep = int(service.get("keep_count", 3))
             if service["deploy_type"] in ("jar", "static"):
                 rotate_dirs(settings.releases_dir / service["name"], keep, log)
@@ -182,6 +241,8 @@ class Runner:
                                      int(getattr(settings, "log_keep_min", 50)), log)
             if log_removed:
                 log(f"[cleanup] 清理过期发布日志 {log_removed} 份")
+            db.prune_audit(int(getattr(settings, "audit_keep_days", 90) or 90),
+                           int(getattr(settings, "audit_keep_min", 2000) or 2000))
             db.add_step(deploy_id, "cleanup", "success", db.now_iso(), db.now_iso(),
                         f"保留最近 {keep} 份")
             await self._publish_step(deploy_id, "cleanup", "success", None, db.now_iso(),
@@ -193,10 +254,13 @@ class Runner:
             log(f"[error] {error}")
         finally:
             duration = int((time.time() - started) * 1000)
+            if cancel.is_set() and status == "success":
+                status = "cancelled"
+                error = error or "已被手动取消"
             db.finish_deploy(deploy_id, status, commit, duration, error)
             # 通知放在收尾前发：日志已落盘，推送失败也只影响这一行提示
-            if notify.should_send(status):
-                notify.send({
+            try:
+                notify.send_all({
                     "event": "deployed",
                     "service": service["name"],
                     "deploy_id": deploy_id,
@@ -205,14 +269,143 @@ class Runner:
                     "commit": commit,
                     "duration_ms": duration,
                     "error": error,
+                    "actor": item.get("actor") or "",
+                    "mode": mode,
                 }, log)
+            except Exception as exc:  # 通知模块自身出问题也不能影响发布结论
+                log(f"[notify] 通知异常，已忽略: {exc}")
             closed = True
             logf.close()
             self._cancels.pop(deploy_id, None)
             self._current_id = None
-            self._lock.release()
             await events.publish(deploy_id, "done" if status == "success" else "failed",
                                  {"status": status, "commit": commit, "error": error})
+
+    async def _run_deploy(self, deploy_id: str, service: dict, ctx, log, exec_sync,
+                          cancel: threading.Event) -> Optional[str]:
+        # 1) checkout
+        await self._stage(deploy_id, "checkout", log, lambda: self._checkout(service, ctx, log, cancel))
+        commit = self._commit(ctx.repo_dir)
+        prev = db.last_success_commit(service["name"], deploy_id)
+        if prev and commit and prev == commit:
+            log(f"[checkout] 注意：本次提交 {commit[:8]} 与上次成功发布相同，代码没有更新"
+                "（确认改动是否已推到平台配置的远端）")
+        await events.publish(deploy_id, "commit", commit or "")
+
+        # 2) preflight
+        await self._preflight(deploy_id, service, ctx, log, exec_sync)
+
+        # 3) build
+        build = service.get("build", {}) or {}
+        if not build.get("skip", False):
+            await self._stage(deploy_id, "build", log,
+                              lambda: self._build(service, ctx, log, exec_sync, cancel))
+        else:
+            log("[build] 已配置 skip，跳过构建")
+
+        # 4) deploy
+        await self._deploy_stage(deploy_id, service, ctx, log, exec_sync)
+
+        # 5) healthcheck
+        await self._health_stage(deploy_id, service, ctx, log, exec_sync)
+
+        db.set_artifact(deploy_id, ctx.state.get("artifact") or ctx.version_dir.name)
+        return commit
+
+    async def _run_rollback(self, deploy_id: str, service: dict, ctx, item: dict,
+                            log, exec_sync, cancel: threading.Event) -> Optional[str]:
+        target_id = item.get("parent_id")
+        target = db.get_deploy(target_id) if target_id else None
+        if not target:
+            raise RuntimeError(f"回滚目标记录不存在：{target_id}")
+        release = (target.get("artifact") or "").strip()
+        if not release:
+            raise RuntimeError(f"目标版本 {target_id} 没有产物标识（旧记录不支持回滚）")
+        if service["deploy_type"] in ("jar", "static"):
+            release_dir = (settings.releases_dir / service["name"] / release).resolve()
+            root = (settings.releases_dir / service["name"]).resolve()
+            if root not in release_dir.parents and release_dir != root:
+                raise RuntimeError(f"回滚目标路径不在版本目录内：{release_dir}")
+            if not release_dir.exists():
+                raise RuntimeError(f"版本目录已被轮转清理：{release_dir}")
+            ctx.state["rollback_target"] = {"release_dir": str(release_dir),
+                                            "commit": target.get("commit") or "",
+                                            "deploy_id": target_id}
+            ctx.version_dir = release_dir
+        else:
+            ctx.state["rollback_target"] = {"image": release,
+                                            "commit": target.get("commit") or "",
+                                            "deploy_id": target_id}
+
+        log(f"[rollback] 目标版本 {release}（提交 {str(target.get('commit') or '')[:8]}，"
+            f"发布于 {target.get('started_at') or ''}）")
+
+        await self._preflight(deploy_id, service, ctx, log, exec_sync)
+
+        # 回滚落包：不走 build，直接还原历史产物
+        await self._publish_step(deploy_id, "deploy", "running", db.now_iso(), None, "")
+        ok, msg = await asyncio.to_thread(rollback_to_release, _CtxAdapter(ctx, log, exec_sync))
+        db.add_step(deploy_id, "deploy", "success" if ok else "failed",
+                    db.now_iso(), db.now_iso(), msg)
+        await self._publish_step(deploy_id, "deploy", "success" if ok else "failed",
+                                 None, db.now_iso(), msg)
+        if not ok:
+            raise RuntimeError(msg)
+        log(f"[deploy] {msg}")
+
+        await self._health_stage(deploy_id, service, ctx, log, exec_sync)
+        db.set_artifact(deploy_id, release)
+        return target.get("commit")
+
+    # ---- 阶段封装 ----
+
+    async def _preflight(self, deploy_id: str, service: dict, ctx, log, exec_sync) -> None:
+        pre_fn = PREFLIGHT.get(service["deploy_type"])
+        if not pre_fn:
+            return
+        await self._publish_step(deploy_id, "preflight", "running", db.now_iso(), None, "")
+        ok, msg = await asyncio.to_thread(pre_fn, _CtxAdapter(ctx, log, exec_sync))
+        db.add_step(deploy_id, "preflight", "success" if ok else "failed",
+                    db.now_iso(), db.now_iso(), msg)
+        await self._publish_step(deploy_id, "preflight", "success" if ok else "failed",
+                                 None, db.now_iso(), msg)
+        if not ok:
+            raise RuntimeError(f"发布前检查未通过：{msg}")
+        log(f"[preflight] {msg}")
+
+    async def _deploy_stage(self, deploy_id: str, service: dict, ctx, log, exec_sync) -> None:
+        deploy_fn = DISPATCH[service["deploy_type"]]
+        await self._publish_step(deploy_id, "deploy", "running", db.now_iso(), None, "")
+        ok, msg = await asyncio.to_thread(deploy_fn, _CtxAdapter(ctx, log, exec_sync))
+        db.add_step(deploy_id, "deploy", "success" if ok else "failed",
+                    db.now_iso(), db.now_iso(), msg)
+        await self._publish_step(deploy_id, "deploy", "success" if ok else "failed",
+                                 None, db.now_iso(), msg)
+        if not ok:
+            raise RuntimeError(msg)
+        log(f"[deploy] {msg}")
+
+    async def _health_stage(self, deploy_id: str, service: dict, ctx, log, exec_sync) -> None:
+        await self._publish_step(deploy_id, "healthcheck", "running", db.now_iso(), None, "")
+        ok, msg = await asyncio.to_thread(wait_health, _CtxAdapter(ctx, log, exec_sync))
+        db.add_step(deploy_id, "healthcheck", "success" if ok else "failed",
+                    db.now_iso(), db.now_iso(), msg)
+        await self._publish_step(deploy_id, "healthcheck", "success" if ok else "failed",
+                                 None, db.now_iso(), msg)
+        if ok:
+            return
+        rollback_fn = ROLLBACK.get(service["deploy_type"])
+        if rollback_fn and ctx.state.get("rollback"):
+            log(f"[rollback] 健康检查未通过（{msg}），开始回滚上一版本")
+            await self._publish_step(deploy_id, "rollback", "running", db.now_iso(), None, "")
+            rb_ok, rb_msg = await asyncio.to_thread(
+                rollback_fn, _CtxAdapter(ctx, log, exec_sync))
+            db.add_step(deploy_id, "rollback", "success" if rb_ok else "failed",
+                        db.now_iso(), db.now_iso(), rb_msg)
+            await self._publish_step(deploy_id, "rollback", "success" if rb_ok else "failed",
+                                     None, db.now_iso(), rb_msg)
+            raise RuntimeError(f"{msg}；{rb_msg}")
+        raise RuntimeError(msg)
 
     async def _stage(self, deploy_id: str, name: str, log, fn) -> None:
         started = db.now_iso()

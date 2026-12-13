@@ -1,4 +1,4 @@
-"""SQLite 发布记录：deploys 主表 + deploy_steps 步骤表。
+"""SQLite 发布记录：deploys 主表 + deploy_steps 步骤表 + audit_log 审计表。
 
 日志全文不落库，写 data/logs/<deploy_id>.log；库里只存摘要与状态。
 """
@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,16 @@ from .settings import settings
 
 _lock = threading.Lock()
 _db_path = settings.data_dir / "deploys.db"
+
+# 新增列统一走这里：SQLite 不支持 ADD COLUMN IF NOT EXISTS，只能先查 PRAGMA
+_EXTRA_COLS = {
+    "branch": "TEXT",
+    "trigger_actor": "TEXT",
+    "mode": "TEXT",
+    "parent_id": "TEXT",
+    "queued_at": "TEXT",
+    "artifact": "TEXT",
+}
 
 
 def _conn() -> sqlite3.Connection:
@@ -48,14 +58,24 @@ def init_db() -> None:
                 finished_at TEXT,
                 summary TEXT
             );
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at TEXT NOT NULL,
+                actor TEXT,
+                action TEXT NOT NULL,
+                target TEXT,
+                detail TEXT,
+                ip TEXT
+            );
             CREATE INDEX IF NOT EXISTS idx_deploys_service ON deploys(service_name);
             CREATE INDEX IF NOT EXISTS idx_deploys_started ON deploys(started_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC);
             """
         )
-        # 轻量迁移：老库补 branch 列（SQLite 不支持 IF NOT EXISTS ADD COLUMN）
         cols = {r["name"] for r in c.execute("PRAGMA table_info(deploys)").fetchall()}
-        if "branch" not in cols:
-            c.execute("ALTER TABLE deploys ADD COLUMN branch TEXT")
+        for name, ddl in _EXTRA_COLS.items():
+            if name not in cols:
+                c.execute(f"ALTER TABLE deploys ADD COLUMN {name} {ddl}")
 
 
 def now_iso() -> str:
@@ -67,14 +87,41 @@ def log_path(deploy_id: str) -> Path:
 
 
 def create_deploy(deploy_id: str, service_name: str, trigger: str,
-                  branch: str | None = None) -> None:
+                  branch: str | None = None, status: str = "running",
+                  actor: str | None = None, mode: str = "deploy",
+                  parent_id: str | None = None, commit: str | None = None) -> None:
+    """落一条发布记录。
+
+    status="queued" 时 started_at 留空，真正的开始时间在轮到它执行时再写，
+    这样"排队等了多久"和"跑了多久"是两件事。
+
+    commit 在入队时就写入：webhook 去重靠它判断「这个提交是不是已经排过了」，
+    等执行完再写就来不及了。
+    """
+    started = None if status == "queued" else now_iso()
+    queued = now_iso() if status == "queued" else None
     with _lock, _conn() as c:
         c.execute(
-            "INSERT INTO deploys(id, service_name, trigger, branch, status, started_at, log_path)"
-            " VALUES(?,?,?,?,?,?,?)",
-            (deploy_id, service_name, trigger, branch, "running", now_iso(),
-             str(log_path(deploy_id))),
+            "INSERT INTO deploys(id, service_name, trigger, branch, status, started_at,"
+            ' queued_at, log_path, trigger_actor, mode, parent_id, "commit")'
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (deploy_id, service_name, trigger, branch, status, started,
+             queued, str(log_path(deploy_id)), actor, mode, parent_id, commit or None),
         )
+
+
+def set_running(deploy_id: str) -> None:
+    with _lock, _conn() as c:
+        c.execute("UPDATE deploys SET status='running', started_at=? WHERE id=?",
+                  (now_iso(), deploy_id))
+
+
+def set_artifact(deploy_id: str, artifact: str | None) -> None:
+    """记录本次产物标识（jar/static 的版本目录名 / docker 镜像引用），供回滚定位。"""
+    if not artifact:
+        return
+    with _lock, _conn() as c:
+        c.execute("UPDATE deploys SET artifact=? WHERE id=?", (artifact, deploy_id))
 
 
 def finish_deploy(deploy_id: str, status: str, commit: str | None,
@@ -120,13 +167,14 @@ def list_deploys(limit: int = 50, service: str | None = None,
     with _lock, _conn() as c:
         if service:
             rows = c.execute(
-                "SELECT * FROM deploys WHERE service_name=? ORDER BY started_at DESC"
-                " LIMIT ? OFFSET ?",
+                "SELECT * FROM deploys WHERE service_name=?"
+                " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT ? OFFSET ?",
                 (service, limit, offset),
             ).fetchall()
         else:
             rows = c.execute(
-                "SELECT * FROM deploys ORDER BY started_at DESC LIMIT ? OFFSET ?",
+                "SELECT * FROM deploys ORDER BY COALESCE(started_at, queued_at) DESC"
+                " LIMIT ? OFFSET ?",
                 (limit, offset),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -148,7 +196,8 @@ def get_deploy(deploy_id: str) -> dict[str, Any] | None:
 def last_deploy(service_name: str) -> dict[str, Any] | None:
     with _lock, _conn() as c:
         row = c.execute(
-            "SELECT * FROM deploys WHERE service_name=? ORDER BY started_at DESC LIMIT 1",
+            "SELECT * FROM deploys WHERE service_name=? AND status<>'queued'"
+            " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT 1",
             (service_name,),
         ).fetchone()
         return dict(row) if row else None
@@ -159,7 +208,101 @@ def last_success_commit(service_name: str, exclude_id: str) -> str | None:
     with _lock, _conn() as c:
         row = c.execute(
             'SELECT "commit" FROM deploys WHERE service_name=? AND id<>? AND status=\'success\''
-            " ORDER BY started_at DESC LIMIT 1",
+            " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT 1",
             (service_name, exclude_id),
         ).fetchone()
         return row["commit"] if row and row["commit"] else None
+
+
+def recent_deploy_by_commit(service_name: str, commit: str) -> dict[str, Any] | None:
+    """同服务同 commit 的最近一条发布，用于 webhook 去重。"""
+    if not commit:
+        return None
+    with _lock, _conn() as c:
+        row = c.execute(
+            'SELECT * FROM deploys WHERE service_name=? AND "commit"=?'
+            " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT 1",
+            (service_name, commit),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def active_deploy_for(service_name: str) -> dict[str, Any] | None:
+    """该服务当前排队/运行中的记录（用于 webhook 去重与队列显示）。"""
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT * FROM deploys WHERE service_name=? AND status IN ('queued','running')"
+            " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT 1",
+            (service_name,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def last_success_deploy(service_name: str, exclude_id: str = "") -> dict[str, Any] | None:
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT * FROM deploys WHERE service_name=? AND status='success' AND id<>?"
+            " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT 1",
+            (service_name, exclude_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def success_deploys(service_name: str, limit: int = 20) -> list[dict[str, Any]]:
+    """可回滚目标列表：成功过、且有产物标识的记录。"""
+    with _lock, _conn() as c:
+        rows = c.execute(
+            'SELECT id, service_name, "commit", branch, started_at, finished_at,'
+            " duration_ms, artifact, mode FROM deploys"
+            " WHERE service_name=? AND status='success' AND artifact IS NOT NULL"
+            " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT ?",
+            (service_name, max(1, min(int(limit or 20), 100))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# ---------------- 审计 ----------------
+
+def add_audit(actor: str, action: str, target: str = "", detail: str = "",
+              ip: str = "") -> None:
+    with _lock, _conn() as c:
+        c.execute(
+            "INSERT INTO audit_log(at, actor, action, target, detail, ip) VALUES(?,?,?,?,?,?)",
+            (now_iso(), actor or "anonymous", action, target, detail[:1000], ip),
+        )
+
+
+def list_audit(limit: int = 50, offset: int = 0, actor: str | None = None,
+               action: str | None = None) -> list[dict[str, Any]]:
+    limit = max(1, min(int(limit or 50), 200))
+    offset = max(0, int(offset or 0))
+    where, args = [], []
+    if actor:
+        where.append("actor=?")
+        args.append(actor)
+    if action:
+        where.append("action=?")
+        args.append(action)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    with _lock, _conn() as c:
+        rows = c.execute(
+            f"SELECT * FROM audit_log{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*args, limit, offset),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def prune_audit(keep_days: int = 90, keep_min: int = 2000) -> int:
+    """和日志同一策略：超过保留天数、且总量超过下限的部分才删。"""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, keep_days))).isoformat(
+        timespec="seconds")
+    with _lock, _conn() as c:
+        total = c.execute("SELECT COUNT(*) AS n FROM audit_log").fetchone()["n"]
+        if total <= keep_min:
+            return 0
+        cur = c.execute(
+            "DELETE FROM audit_log WHERE at < ? AND id NOT IN"
+            " (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?)",
+            (cutoff, keep_min),
+        )
+        return cur.rowcount or 0

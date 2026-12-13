@@ -313,7 +313,33 @@ def deploy_docker(ctx: DeployCtx) -> tuple[bool, str]:
         return False, f"docker 启动命令失败 (rc={rc})"
     keep = int(svc.get("keep_count", 3))
     cleanup.prune_docker_images(dk.get("image_patterns", []), keep, ctx.log)
+    # 记下本次跑的是哪个镜像，手动回滚时靠它 retag 回去
+    ref = _capture_image_ref(dk.get("image_patterns", []))
+    if ref:
+        ctx.state["artifact"] = ref
+        ctx.log(f"[docker] 记录镜像引用 {ref.split('|')[0]}（{ref.split('|')[-1][:12]}）")
     return True, "docker compose 已更新"
+
+
+def _capture_image_ref(patterns: list[str]) -> str:
+    """按 image_patterns 取最新构建的镜像，返回 `repo:tag|image_id`。"""
+    import fnmatch
+    import subprocess
+    try:
+        r = subprocess.run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}|{{.ID}}"],
+                           capture_output=True, text=True, timeout=15)
+    except Exception:
+        return ""
+    if r.returncode != 0:
+        return ""
+    for line in r.stdout.splitlines():          # docker images 默认按创建时间倒序
+        repo_tag, _, image_id = line.partition("|")
+        if not image_id:
+            continue
+        for pat in (patterns or []):
+            if fnmatch.fnmatchcase(repo_tag, pat):
+                return f"{repo_tag}|{image_id}"
+    return ""
 
 
 # ---------------- static ----------------
@@ -438,3 +464,136 @@ PREFLIGHT: dict[str, Callable[[DeployCtx], tuple[bool, str]]] = {
 ROLLBACK: dict[str, Callable[[DeployCtx], tuple[bool, str]]] = {
     "jar": rollback,
 }
+
+
+# ---------------- 手动回滚到指定版本 ----------------
+
+def _rollback_jar_release(ctx: DeployCtx, info: dict) -> tuple[bool, str]:
+    release_dir = Path(info.get("release_dir") or "")
+    src = release_dir / "app.jar"
+    if not release_dir.is_dir() or not src.exists():
+        return False, f"目标版本缺少 app.jar：{src}"
+
+    jar_cfg = ctx.service.get("jar", {}) or {}
+    install_dir = Path(jar_cfg.get("install_dir", "") or "")
+    service_name = jar_cfg.get("service_name", "")
+    if not install_dir:
+        return False, "jar.install_dir 未配置，无法回滚"
+
+    install_dir.mkdir(parents=True, exist_ok=True)
+    target = install_dir / "app.jar"
+    if target.exists():
+        keep = install_dir / f"app.jar.pre-rollback.{int(time.time())}"
+        try:
+            shutil.copy2(target, keep)
+            ctx.log(f"[rollback] 当前版本已另存为 {keep.name}（回滚前状态可找回）")
+        except OSError as exc:
+            ctx.log(f"[rollback] 另存当前版本失败，继续回滚：{exc}")
+
+    ctx.log(f"[rollback] 还原 {release_dir.name}/app.jar -> {target}")
+    try:
+        _atomic_copy(src, target)
+    except OSError as exc:
+        return False, f"还原失败：{exc}"
+
+    if service_name:
+        rc = ctx.exec(f"systemctl restart {service_name}")
+        if rc != 0:
+            return False, f"回滚后 systemctl restart {service_name} 失败 (rc={rc})"
+        ctx.log(f"[rollback] systemctl restart {service_name} 完成")
+
+    ok, msg = wait_health(ctx)
+    if ok:
+        return True, f"已回滚到 {release_dir.name} 且健康检查通过"
+    return False, f"已回滚到 {release_dir.name} 但健康检查未通过（{msg}）"
+
+
+def _legacy_name(web_root: Path) -> Path:
+    return web_root.with_name(f"{web_root.name}.pre-rollback-{time.strftime('%Y%m%d%H%M%S')}")
+
+
+def _rollback_static_release(ctx: DeployCtx, info: dict) -> tuple[bool, str]:
+    release_dir = Path(info.get("release_dir") or "")
+    if not release_dir.is_dir():
+        return False, f"目标版本目录不存在：{release_dir}"
+
+    st = ctx.service.get("static", {}) or {}
+    web_root_raw = str(st.get("web_root", "") or "")
+    if not web_root_raw:
+        return True, f"仅归档服务，无需切换（目标版本 {release_dir.name}）"
+    from .settings import BASE_DIR
+    web_root = Path(web_root_raw)
+    if not web_root.is_absolute():
+        web_root = (BASE_DIR / web_root).resolve()
+    strategy = st.get("strategy", "copy")
+
+    if strategy == "symlink":
+        web_root.parent.mkdir(parents=True, exist_ok=True)
+        if web_root.exists() and not web_root.is_symlink():
+            legacy = _legacy_name(web_root)
+            shutil.move(str(web_root), str(legacy))
+            ctx.log(f"[rollback] 原实体目录留存为 {legacy.name}")
+        tmp_link = web_root.with_name(f"{web_root.name}.new")
+        if tmp_link.is_symlink() or tmp_link.exists():
+            tmp_link.unlink()
+        os.symlink(str(release_dir), str(tmp_link))
+        os.replace(str(tmp_link), str(web_root))
+        ctx.log(f"[rollback] 软链切回 {web_root} -> {release_dir.name}")
+    else:
+        web_root.mkdir(parents=True, exist_ok=True)
+        for item in list(web_root.iterdir()):
+            if item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item, ignore_errors=True)
+            else:
+                item.unlink(missing_ok=True)
+        for item in release_dir.iterdir():
+            if item.name == ".meta.json":
+                continue
+            dest = web_root / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest)
+            else:
+                shutil.copy2(item, dest)
+        ctx.log(f"[rollback] 已用 {release_dir.name} 覆盖 {web_root}")
+
+    ok, msg = wait_health(ctx)
+    if ok:
+        return True, f"已回滚到 {release_dir.name} 且健康检查通过"
+    return False, f"已回滚到 {release_dir.name} 但健康检查未通过（{msg}）"
+
+
+def _rollback_docker_release(ctx: DeployCtx, info: dict) -> tuple[bool, str]:
+    """docker 回滚：把历史镜像重新打成 compose 里用的标签，再 up 一次。"""
+    ref = str(info.get("image") or "")
+    if not ref or "|" not in ref:
+        return False, "该版本没有记录可用的镜像引用，无法回滚"
+    repo_tag, image_id = ref.split("|", 1)
+    ctx.log(f"[rollback] docker tag {image_id[:12]} -> {repo_tag}")
+    rc = ctx.exec(f"docker tag {image_id} {repo_tag}")
+    if rc != 0:
+        return False, f"docker tag 失败 (rc={rc})，镜像可能已被清理"
+
+    up_cmd = (ctx.service.get("docker", {}) or {}).get("up_command", "")
+    if not up_cmd:
+        return False, "docker.up_command 未配置"
+    rc = ctx.exec(up_cmd, cwd=ctx.repo_dir)
+    if rc != 0:
+        return False, f"docker 启动命令失败 (rc={rc})"
+
+    ok, msg = wait_health(ctx)
+    if ok:
+        return True, f"已回滚到镜像 {repo_tag} 且健康检查通过"
+    return False, f"已回滚到镜像 {repo_tag} 但健康检查未通过（{msg}）"
+
+
+def rollback_to_release(ctx: DeployCtx) -> tuple[bool, str]:
+    """把手动回滚分派到对应形态；目标信息由 runner 放进 ctx.state。"""
+    info = (ctx.state or {}).get("rollback_target") or {}
+    kind = (ctx.service.get("deploy_type") or "").lower()
+    if kind == "jar":
+        return _rollback_jar_release(ctx, info)
+    if kind == "static":
+        return _rollback_static_release(ctx, info)
+    if kind == "docker":
+        return _rollback_docker_release(ctx, info)
+    return False, f"部署形态 {kind} 不支持回滚"

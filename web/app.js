@@ -8,6 +8,7 @@
     success:    { label: "成功",  cls: "st-success" },
     failed:     { label: "失败",  cls: "st-failed" },
     running:    { label: "进行中", cls: "st-running" },
+    queued:     { label: "排队中", cls: "st-pending" },
     pending:    { label: "排队中", cls: "st-pending" },
     cancelled:  { label: "已取消", cls: "st-cancelled" }
   };
@@ -50,15 +51,23 @@
   var state = {
     meta: null,
     services: [],
+    user: null,            // { name, role }，匿名时为 null
     active: null,          // { deployId, serviceName, esReader, pollTimer, done }
     detailTab: "steps",
     pendingService: null,
     editorName: null,      // 服务配置弹窗当前编辑的服务名，null 表示新增
+    releasesService: null, // 版本列表弹窗当前服务名
     busy: false,
+    tokenWarned: false,
     historyLimit: 20,      // 历史表分页：首屏 20 条，点「加载更多」每次 +20
     historyHasMore: false,
     historyLoading: false
   };
+
+  var ROLE_ORDER = { viewer: 1, operator: 2, admin: 3 };
+  // 未登录（后端未开鉴权）当 admin 处理，保持本地自用时的完整性
+  function role() { return state.user ? state.user.role : "admin"; }
+  function canDo(need) { return (ROLE_ORDER[role()] || 0) >= (ROLE_ORDER[need] || 1); }
 
   // ---------- DOM 引用 ----------
   function $(id) { return document.getElementById(id); }
@@ -68,6 +77,9 @@
     engineText: $("engine-text"),
     currentDeployWrap: $("current-deploy-wrap"),
     currentDeployId: $("current-deploy-id"),
+    queueChip: $("queue-chip"),
+    userChip: $("user-chip"),
+    auditOpen: $("audit-open"),
     tokenBox: $("token-box"),
     tokenFields: $("token-fields"),
     tokenToggle: $("token-toggle"),
@@ -120,6 +132,18 @@
     detailMeta: $("detail-meta"),
     tabSteps: $("tab-steps"),
     tabLog: $("tab-log"),
+    detailActions: $("detail-actions"),
+
+    releasesModal: $("releases-modal"),
+    releasesTitle: $("releases-title"),
+    releasesSub: $("releases-sub"),
+    releasesList: $("releases-list"),
+    releasesClose: $("releases-close"),
+
+    auditDrawer: $("audit-drawer"),
+    auditList: $("audit-list"),
+    auditMeta: $("audit-meta"),
+    auditClose: $("audit-close"),
 
     toast: $("toast")
   };
@@ -262,19 +286,48 @@
       els.version.textContent = "v" + (meta.version || "");
       var running = meta.engine_status === "running";
       els.engineDot.className = "dot " + (running ? "dot-running" : "dot-idle");
-      els.engineText.textContent = running ? "引擎运行中" : "引擎空闲";
+      if (running) {
+        els.engineText.textContent = "引擎运行中";
+      } else if (meta.queue_len > 0) {
+        els.engineText.textContent = "队列 " + meta.queue_len + " 个等待";
+      } else {
+        els.engineText.textContent = "引擎空闲";
+      }
       if (meta.current_deploy_id) {
         els.currentDeployWrap.hidden = false;
         els.currentDeployId.textContent = meta.current_deploy_id;
       } else {
         els.currentDeployWrap.hidden = true;
       }
+      if (meta.queue_len > 0) {
+        els.queueChip.hidden = false;
+        els.queueChip.textContent = "排队 " + meta.queue_len;
+        els.queueChip.title = "等待中的发布 " + meta.queue_len + " 个（上限 " + (meta.queue_max || "-") + "）";
+      } else {
+        els.queueChip.hidden = true;
+      }
+      state.user = meta.user || null;
+      if (state.user) {
+        els.userChip.hidden = false;
+        els.userChip.textContent = state.user.name + " · " + state.user.role;
+        els.userChip.className = "user-chip role-" + state.user.role;
+        els.userChip.title = "当前身份：" + state.user.name + "（" + state.user.role + "）";
+      } else {
+        els.userChip.hidden = true;
+      }
+      els.auditOpen.hidden = !canDo("admin");
       els.tokenBox.hidden = !meta.auth_enabled;
       if (meta.auth_enabled) {
         var saved = getToken();
         // 已存令牌时收起输入框，只留一个「令牌」按钮，避免顶栏常驻一个密码框
         els.tokenFields.hidden = !!saved;
         els.tokenInput.value = els.tokenInput.value || saved;
+        // 存了令牌但后端不认：展开输入框并提示一次，避免一直看到空列表
+        if (saved && !meta.user && !state.tokenWarned) {
+          state.tokenWarned = true;
+          els.tokenFields.hidden = false;
+          toast("访问令牌无效或已更换，请重新输入", "error");
+        }
       }
       // 定时轮询时跟随引擎忙闲变化：任务结束自动刷新服务卡片与历史
       var busy = !!meta.current_deploy_id;
@@ -336,10 +389,39 @@
 
       if (last && last.status) card.className += " card--" + last.status;
 
+      // 排队 / 进行中：卡片上直接给出状态与是谁触发的，不用点进去看
+      var act = svc.active;
+      var actHtml = "";
+      if (act) {
+        card.className += " card--" + act.status;
+        actHtml = '<div class="card-active card-active--' + esc(act.status) + '">' +
+          '<i class="st-dot"></i>' +
+          (act.status === "queued" ? "排队中" : "正在发布") +
+          (act.actor ? ' <span class="muted">· ' + esc(act.actor) + "</span>" : "") +
+          "</div>";
+      }
+
+      var autoTag = (svc.webhook && svc.webhook.enabled)
+        ? '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>'
+        : "";
+
+      var actionsHtml = "";
+      if (canDo("operator")) {
+        actionsHtml += '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>';
+        actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-versions" data-name="' + esc(svc.name) + '">版本</button>';
+      }
+      if (canDo("admin")) {
+        actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>';
+        actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>';
+      }
+      if (!actionsHtml) {
+        actionsHtml = '<span class="muted readonly-hint">只读账号</span>';
+      }
+
       card.innerHTML =
         '<div class="card-head">' +
           '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
-          typeBadge(svc.deploy_type) +
+          '<span class="card-badges">' + autoTag + typeBadge(svc.deploy_type) + "</span>" +
         "</div>" +
         '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
         '<dl class="card-meta">' +
@@ -351,23 +433,19 @@
           "<div><dt>保留</dt><dd>" +
             (svc.keep_count != null ? esc(svc.keep_count) + " 份" : "—") + "</dd></div>" +
         "</dl>" +
+        actHtml +
         '<div class="card-last">最近发布：' + lastHtml + "</div>" +
-        '<div class="card-actions">' +
-          '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>' +
-          '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>' +
-          '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>' +
-        "</div>" +
+        '<div class="card-actions">' + actionsHtml + "</div>" +
         '<div class="card-config" hidden></div>';
 
-      card.querySelector(".btn-deploy").addEventListener("click", function () {
-        openReasonModal(svc);
-      });
-      card.querySelector(".btn-config").addEventListener("click", function () {
-        toggleConfig(card, svc.name);
-      });
-      card.querySelector(".btn-edit").addEventListener("click", function () {
-        openServiceEditor(svc.name);
-      });
+      var deployBtn = card.querySelector(".btn-deploy");
+      if (deployBtn) deployBtn.addEventListener("click", function () { openReasonModal(svc); });
+      var verBtn = card.querySelector(".btn-versions");
+      if (verBtn) verBtn.addEventListener("click", function () { openReleases(svc.name); });
+      var cfgBtn = card.querySelector(".btn-config");
+      if (cfgBtn) cfgBtn.addEventListener("click", function () { toggleConfig(card, svc.name); });
+      var editBtn = card.querySelector(".btn-edit");
+      if (editBtn) editBtn.addEventListener("click", function () { openServiceEditor(svc.name); });
       els.servicesGrid.appendChild(card);
     });
   }
@@ -429,13 +507,25 @@
         "/api/services/" + encodeURIComponent(svc.name) + "/deploy",
         { reason: reason, branch: branch });
       closeReasonModal();
-      toast("发布已提交：" + res.deploy_id + " · " + (res.branch || branch), "success");
-      openActivePanel(res.deploy_id, svc.name);
+      if (res && res.duplicate) {
+        toast("同一提交已在队列中，未重复排队：" + res.deploy_id, "info");
+      } else if (res && res.queued && (res.ahead || 0) > 0) {
+        toast("已入队（第 " + res.position + " 位，前面还有 " + res.ahead + " 个）：" + res.deploy_id, "success");
+      } else {
+        toast("发布已开始：" + res.deploy_id + " · " + (res.branch || branch), "success");
+      }
+      // 排队中的任务还没日志，先不展开实时面板，等轮到它时再进
+      if (res && (!res.queued || res.duplicate || (res.ahead || 0) === 0)) {
+        openActivePanel(res.deploy_id, svc.name);
+      }
       loadMeta();
+      loadServices();
       loadHistory();
     } catch (e) {
-      if (e.status === 409) {
-        showReasonError("引擎正忙：" + e.message + "。等它结束后再点，或先关掉弹窗看「发布进行中」的日志。");
+      if (e.status === 429) {
+        showReasonError("队列已满：" + e.message + "。等前面几个跑完再提交。");
+      } else if (e.status === 409) {
+        showReasonError("提交被拒绝：" + e.message);
       } else if (e.name === "AbortError") {
         showReasonError("请求超时（服务端 30 秒无响应），可稍后重试。");
       } else {
@@ -794,14 +884,22 @@
     list.forEach(function (d) {
       var tr = document.createElement("tr");
       tr.className = "history-row";
+      // 触发方式说清「谁/什么触发的」：自动发布、手动、回滚
+      var triggerText = d.trigger_actor || "";
+      if (triggerText.indexOf("webhook:") === 0) {
+        triggerText = "自动 · " + triggerText.slice(8);
+      }
+      if (!triggerText) triggerText = d.trigger || "—";
+      var modeTag = d.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "";
       tr.innerHTML =
-        '<td class="cell-time" title="' + esc(fmtTime(d.started_at)) + '">' +
-          '<span class="t-date">' + esc(fmtDate(d.started_at)) + "</span>" +
-          '<span class="t-clock">' + esc(fmtClock(d.started_at)) + "</span>" +
+        '<td class="cell-time" title="' + esc(fmtTime(d.started_at || d.queued_at)) + '">' +
+          '<span class="t-date">' + esc(fmtDate(d.started_at || d.queued_at)) + "</span>" +
+          '<span class="t-clock">' + esc(fmtClock(d.started_at || d.queued_at)) + "</span>" +
         "</td>" +
         '<td class="cell-service">' + esc(d.service_name) + "</td>" +
         '<td><code class="chip">' + esc(d.branch || "—") + "</code></td>" +
-        '<td class="cell-muted">' + esc(d.trigger || "—") + "</td>" +
+        '<td class="cell-muted" title="' + esc(d.trigger || "") + '">' +
+          esc(triggerText) + modeTag + "</td>" +
         "<td>" + statusBadge(d.status) + "</td>" +
         '<td><code class="commit">' + esc(shortCommit(d.commit)) + "</code></td>" +
         '<td class="cell-duration" title="' + esc(fmtDuration(d.duration_ms)) + '">' +
@@ -819,6 +917,8 @@
     els.detailMeta.innerHTML = "加载中…";
     els.tabSteps.innerHTML = "";
     els.tabLog.textContent = "";
+    els.detailActions.hidden = true;
+    els.detailActions.innerHTML = "";
     try {
       var d = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId));
       els.detailTitle.textContent = "发布 · " + d.service_name;
@@ -826,12 +926,16 @@
         '<span>ID：<code>' + esc(d.id) + "</code></span>" +
         '<span>分支：<b>' + esc(d.branch || "—") + "</b></span>" +
         '<span>触发：' + esc(d.trigger || "—") + "</span>" +
+        (d.trigger_actor ? "<span>操作人：<b>" + esc(d.trigger_actor) + "</b></span>" : "") +
+        (d.mode === "rollback" ? '<span class="tag-auto">回滚</span>' : "") +
         "<span>" + statusBadge(d.status) + "</span>" +
         '<span>Commit：<code>' + esc(shortCommit(d.commit)) + "</code></span>" +
         '<span>耗时：' + esc(fmtDuration(d.duration_ms)) + "</span>" +
-        '<span>开始：' + esc(fmtTime(d.started_at)) + "</span>" +
+        '<span>开始：' + esc(fmtTime(d.started_at || d.queued_at)) + "</span>" +
         '<span>结束：' + esc(fmtTime(d.finished_at)) + "</span>" +
+        (d.artifact ? '<span>产物：<code>' + esc(d.artifact) + "</code></span>" : "") +
         (d.error ? '<span class="err-cell">错误：' + esc(d.error) + "</span>" : "");
+      renderDetailActions(d);
       renderSteps(els.tabSteps, d.steps || []);
       // 日志
       try {
@@ -842,6 +946,115 @@
       }
     } catch (e) {
       els.detailMeta.innerHTML = "加载失败：" + esc(e.message);
+    }
+  }
+
+  // ---------- 版本列表 / 手动回滚 ----------
+function findService(name) {
+    for (var i = 0; i < state.services.length; i++) {
+      if (state.services[i].name === name) return state.services[i];
+    }
+    return null;
+  }
+
+  function renderDetailActions(d) {
+    var svc = findService(d.service_name);
+    var kindOk = svc && ["jar", "static", "docker"].indexOf(svc.deploy_type) >= 0;
+    if (!(d.status === "success" && d.artifact && kindOk && canDo("operator"))) return;
+    els.detailActions.hidden = false;
+    els.detailActions.innerHTML =
+      '<button type="button" class="btn btn-small btn-rollback" id="detail-rollback">回滚到此版本</button>' +
+      '<span class="muted">产物 ' + esc(d.artifact) + "，回滚不重新构建</span>";
+    var btn = document.getElementById("detail-rollback");
+    if (btn) btn.addEventListener("click", function () { rollbackTo(d.service_name, d.id); });
+  }
+
+  async function openReleases(name) {
+    state.releasesService = name;
+    els.releasesTitle.textContent = "历史版本 · " + name;
+    els.releasesList.innerHTML = '<p class="empty-hint">加载中…</p>';
+    els.releasesModal.hidden = false;
+    try {
+      var data = await apiFetch("GET", "/api/services/" + encodeURIComponent(name) + "/releases");
+      if (!data.rollback_supported) {
+        els.releasesList.innerHTML =
+          '<p class="empty-hint">' + esc(data.deploy_type || "该类型") + " 暂不支持回滚（仅 jar / static / docker）</p>";
+        return;
+      }
+      if (!data.releases || !data.releases.length) {
+        els.releasesList.innerHTML =
+          '<p class="empty-hint">还没有可回滚的版本（需要至少一次成功发布且保留产物）</p>';
+        return;
+      }
+      els.releasesList.innerHTML = "";
+      data.releases.forEach(function (r) {
+        var row = document.createElement("div");
+        row.className = "release-row";
+        row.innerHTML =
+          '<div class="release-main">' +
+            '<code class="commit">' + esc(shortCommit(r.commit)) + "</code>" +
+            '<span class="muted">' + esc(fmtTime(r.started_at)) + "</span>" +
+            (r.mode === "rollback" ? '<span class="tag-auto">回滚产物</span>' : "") +
+            (r.is_current ? '<span class="tag-cur">当前线上</span>' : "") +
+          "</div>" +
+          '<div class="release-side">' +
+            '<code class="chip">' + esc(r.artifact) + "</code>" +
+            '<button type="button" class="btn btn-ghost btn-small">回滚</button>' +
+          "</div>";
+        var btn = row.querySelector("button");
+        if (r.is_current || !canDo("operator")) btn.disabled = true;
+        btn.addEventListener("click", function () { rollbackTo(name, r.id); });
+        els.releasesList.appendChild(row);
+      });
+    } catch (e) {
+      els.releasesList.innerHTML = '<p class="empty-hint">加载失败：' + esc(e.message) + "</p>";
+    }
+  }
+
+  async function rollbackTo(name, deployId) {
+    if (!confirm("把 " + name + " 回滚到版本 " + deployId + "？\n会直接还原该版本产物并重启，不重新构建；当前版本会先另存一份。")) return;
+    try {
+      var res = await apiFetch("POST", "/api/services/" + encodeURIComponent(name) + "/rollback",
+        { target: deployId, reason: "手动回滚" });
+      els.releasesModal.hidden = true;
+      els.detailDrawer.hidden = true;
+      toast((res.queued ? "回滚已排队：" : "回滚已提交：") + res.deploy_id, "success");
+      loadMeta();
+      loadServices();
+      loadHistory();
+      openActivePanel(res.deploy_id, name);
+    } catch (e) {
+      toast("回滚失败：" + e.message, "error");
+    }
+  }
+
+  // ---------- 审计 ----------
+  async function openAudit() {
+    els.auditDrawer.hidden = false;
+    els.auditList.innerHTML = '<p class="empty-hint">加载中…</p>';
+    try {
+      var rows = (await apiFetch("GET", "/api/audit?limit=50")) || [];
+      if (!rows.length) {
+        els.auditList.innerHTML = '<p class="empty-hint">还没有审计记录</p>';
+        return;
+      }
+      els.auditList.innerHTML = "";
+      rows.forEach(function (a) {
+        var div = document.createElement("div");
+        div.className = "audit-row";
+        div.innerHTML =
+          '<div class="audit-head">' +
+            '<span class="audit-time">' + esc(fmtTime(a.at)) + "</span>" +
+            "<b>" + esc(a.actor || "—") + "</b>" +
+            '<span class="chip">' + esc(a.action || "") + "</span>" +
+          "</div>" +
+          '<div class="audit-detail">' + esc(a.target || "—") +
+            (a.detail ? ' <span class="muted">· ' + esc(a.detail) + "</span>" : "") + "</div>" +
+          (a.ip ? '<div class="audit-ip">' + esc(a.ip) + "</div>" : "");
+        els.auditList.appendChild(div);
+      });
+    } catch (e) {
+      els.auditList.innerHTML = '<p class="empty-hint">加载失败：' + esc(e.message) + "</p>";
     }
   }
 
@@ -919,6 +1132,17 @@
       if (e.target === els.detailDrawer) els.detailDrawer.hidden = true;
     });
 
+    els.releasesClose.addEventListener("click", function () { els.releasesModal.hidden = true; });
+    els.releasesModal.addEventListener("click", function (e) {
+      if (e.target === els.releasesModal) els.releasesModal.hidden = true;
+    });
+
+    els.auditOpen.addEventListener("click", openAudit);
+    els.auditClose.addEventListener("click", function () { els.auditDrawer.hidden = true; });
+    els.auditDrawer.addEventListener("click", function (e) {
+      if (e.target === els.auditDrawer) els.auditDrawer.hidden = true;
+    });
+
     document.querySelectorAll(".tab").forEach(function (btn) {
       btn.addEventListener("click", function () {
         document.querySelectorAll(".tab").forEach(function (b) { b.classList.remove("active"); });
@@ -934,6 +1158,8 @@
         closeReasonModal();
         closeServiceModal();
         els.detailDrawer.hidden = true;
+        els.releasesModal.hidden = true;
+        els.auditDrawer.hidden = true;
       }
     });
   }

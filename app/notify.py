@@ -1,52 +1,214 @@
-"""发布结果通知：把一次发布的最终状态推到可配置的 webhook。
+"""发布结果通知：多渠道路由（飞书/钉钉/企微/Slack/通用 webhook）。
 
-默认关闭（server.notify_webhook 为空即不发），配置后可选只发失败或全量。
-推送本身失败只写日志，绝不影响发布结果。
+配置示例：
+    server:
+      notify_on: failure          # failure | all | off，旧字段，作为默认策略
+      public_base_url: https://example.com/hub
+      notify_webhook: https://...  # 旧版单地址，等价于一条 generic 渠道
+      notify_channels:
+        - type: feishu
+          url: https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+          secret: xxx
+          on: failure
+        - type: wecom
+          url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
+          on: all
+
+原则：任何一条渠道失败都只写日志，不影响其它渠道，更不影响发布结果。
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import time
+import urllib.parse
 from typing import Any, Callable, Optional
 
 import httpx
 
 from .settings import settings
 
+TYPES = ("feishu", "dingtalk", "wecom", "slack", "generic")
+_TIMEOUT = 5.0
+
 
 def _server() -> dict[str, Any]:
     return (settings.raw.get("server") or {})
 
 
-def webhook_url() -> str:
-    # 每次现读，改配置后 /api/reload 即可生效，不用重启进程
-    return str(_server().get("notify_webhook") or "").strip()
-
-
 def notify_mode() -> str:
+    # 每次现读，改配置后 /api/reload 即可生效，不用重启进程
     return str(_server().get("notify_on") or "failure").strip().lower()
 
 
-def should_send(status: str) -> bool:
-    mode = notify_mode()
-    if not webhook_url() or mode == "off":
+def public_base_url() -> str:
+    return str(_server().get("public_base_url") or "").rstrip("/")
+
+
+def channels() -> list[dict[str, Any]]:
+    """合并新旧两种配置：旧 notify_webhook 视为一条 generic 渠道。"""
+    out: list[dict[str, Any]] = []
+    raw = _server().get("notify_channels") or []
+    if isinstance(raw, dict):
+        raw = [raw]
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url:
+            continue
+        kind = str(item.get("type") or "generic").strip().lower()
+        # 注意：YAML 1.1 会把 `on:` 解析成布尔键 True，所以两个键都要认；
+        # 文档里推荐写 when:，更不容易踩坑。
+        mode = item.get("on") or item.get(True) or item.get("when") or notify_mode()
+        out.append({
+            "type": kind if kind in TYPES else "generic",
+            "url": url,
+            "secret": str(item.get("secret") or "").strip(),
+            "on": str(mode).strip().lower() or "failure",
+        })
+    legacy = str(_server().get("notify_webhook") or "").strip()
+    if legacy and not any(c["url"] == legacy for c in out):
+        out.append({"type": "generic", "url": legacy, "secret": "", "on": notify_mode()})
+    return out
+
+
+def _wants(on: str, status: str) -> bool:
+    mode = (on or "failure").lower()
+    if mode == "off":
         return False
     if mode == "all":
         return True
-    return status != "success"  # 默认只推失败/取消
+    return status != "success"
+
+
+def should_send(status: str) -> bool:
+    if notify_mode() == "off":
+        return False
+    return any(_wants(c["on"], status) for c in channels())
+
+
+# ---------------- 消息体 ----------------
+
+def _title(payload: dict[str, Any]) -> str:
+    status = payload.get("status") or ""
+    icon = {"success": "✅", "failed": "❌", "cancelled": "⚪️"}.get(status, "ℹ️")
+    return f"{icon} {payload.get('service') or '?'} 发布{ {'success': '成功', 'failed': '失败', 'cancelled': '已取消'}.get(status, status) }"
+
+
+def _lines(payload: dict[str, Any]) -> list[str]:
+    rows = [
+        f"服务：{payload.get('service') or '-'}",
+        f"结果：{payload.get('status') or '-'}",
+        f"分支：{payload.get('branch') or '-'}",
+        f"提交：{(payload.get('commit') or '-')[:8]}",
+        f"耗时：{_fmt_ms(payload.get('duration_ms'))}",
+    ]
+    if payload.get("mode") and payload["mode"] != "deploy":
+        rows.append(f"模式：{payload['mode']}")
+    if payload.get("actor"):
+        rows.append(f"操作人：{payload['actor']}")
+    if payload.get("error"):
+        rows.append(f"错误：{str(payload['error'])[:300]}")
+    base = public_base_url()
+    if base:
+        rows.append(f"详情：{base}/?deploy={payload.get('deploy_id') or ''}")
+    return rows
+
+
+def _fmt_ms(ms: Any) -> str:
+    try:
+        total = int(ms or 0)
+    except (TypeError, ValueError):
+        return "-"
+    if total < 1000:
+        return f"{total}ms"
+    return f"{total / 1000:.1f}s"
+
+
+def _text(payload: dict[str, Any]) -> str:
+    return "\n".join([_title(payload)] + _lines(payload))
+
+
+def build_body(channel: dict[str, Any], payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """按渠道返回 (最终 url, json body)。签名类渠道在这里拼时间戳与 sign。"""
+    kind = channel["type"]
+    url = channel["url"]
+    text = _text(payload)
+    title = _title(payload)
+
+    if kind == "feishu":
+        body: dict[str, Any] = {"msg_type": "text", "content": {"text": text}}
+        if channel.get("secret"):
+            ts = str(int(time.time()))
+            key = f"{ts}\n{channel['secret']}".encode()
+            sign = base64.b64encode(hmac.new(key, b"", hashlib.sha256).digest()).decode()
+            body = {"timestamp": ts, "sign": sign, **body}
+        return url, body
+
+    if kind == "dingtalk":
+        body = {"msgtype": "text", "text": {"content": f"{title}\n" + "\n".join(_lines(payload))}}
+        if channel.get("secret"):
+            ts = str(int(time.time() * 1000))
+            key = f"{ts}\n{channel['secret']}".encode()
+            sign = urllib.parse.quote_plus(base64.b64encode(
+                hmac.new(key, b"", hashlib.sha256).digest()).decode())
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}timestamp={ts}&sign={sign}"
+        return url, body
+
+    if kind == "wecom":
+        return url, {"msgtype": "markdown", "markdown": {"content": "\n".join(
+            [f"**{title}**"] + [f"> {row}" for row in _lines(payload)])}}
+
+    if kind == "slack":
+        return url, {"text": f"*{title}*\n" + "\n".join(f"• {row}" for row in _lines(payload))}
+
+    return url, {"source": "deploy-hub", "text": text, **payload}
+
+
+# ---------------- 发送 ----------------
+
+def _post(channel: dict[str, Any], payload: dict[str, Any],
+          log: Optional[Callable[[str], None]]) -> bool:
+    url, body = build_body(channel, payload)
+    label = channel["type"]
+    for attempt in (1, 2):  # 失败重试一次，网络抖动时不至于漏消息
+        try:
+            resp = httpx.post(url, json=body, timeout=_TIMEOUT)
+            ok = 200 <= resp.status_code < 300
+            if ok:
+                if log:
+                    log(f"[notify] {label} 推送成功")
+                return True
+            detail = (resp.text or "")[:200]
+            if log:
+                log(f"[notify] {label} 推送失败 HTTP {resp.status_code} {detail}")
+        except Exception as exc:
+            if log:
+                log(f"[notify] {label} 推送异常（第 {attempt} 次）: {exc}")
+        if attempt == 1:
+            time.sleep(1)
+    return False
 
 
 def send(payload: dict[str, Any], log: Optional[Callable[[str], None]] = None) -> bool:
-    """推一条通知，返回是否成功。异常一律吞掉，避免把发布流程带崩。"""
-    url = webhook_url()
-    if not url:
+    """兼容旧调用：发给第一条渠道。"""
+    chans = channels()
+    if not chans:
         return False
-    body = {"source": "deploy-hub", **payload}
-    try:
-        resp = httpx.post(url, json=body, timeout=5)
-        ok = 200 <= resp.status_code < 300
-        if log:
-            log(f"[notify] 推送{'成功' if ok else '失败'} HTTP {resp.status_code}")
-        return ok
-    except Exception as exc:
-        if log:
-            log(f"[notify] 推送异常，已忽略: {exc}")
-        return False
+    return _post(chans[0], payload, log)
+
+
+def send_all(payload: dict[str, Any], log: Optional[Callable[[str], None]] = None) -> int:
+    """逐渠道推送，返回成功条数；单条失败不影响其它渠道。"""
+    status = str(payload.get("status") or "")
+    targets = [c for c in channels() if _wants(c["on"], status)]
+    if not targets:
+        return 0
+    ok_count = 0
+    for channel in targets:
+        if _post(channel, payload, log):
+            ok_count += 1
+    return ok_count

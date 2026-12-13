@@ -48,6 +48,13 @@ class Settings:
         # 发布日志保留策略：超过 keep_days 天且超出 keep_min 份的部分才会被清理
         self.log_keep_days = int(server.get("log_keep_days", 14))
         self.log_keep_min = int(server.get("log_keep_min", 50))
+        # 队列上限：等待中的任务超过这个数就直接拒绝（429），避免一窝蜂堆积
+        self.queue_max = int(os.environ.get("DEPLOY_HUB_QUEUE_MAX", server.get("queue_max", 20)))
+        # 对外访问前缀，用于通知里的详情链接
+        self.public_base_url = str(server.get("public_base_url") or "").rstrip("/")
+        # 审计保留：超过 keep_days 天且总量超过 keep_min 的部分才清理
+        self.audit_keep_days = int(server.get("audit_keep_days", 90))
+        self.audit_keep_min = int(server.get("audit_keep_min", 2000))
         for d in (self.data_dir, self.workspace_dir, self.releases_dir,
                   self.data_dir / "logs"):
             d.mkdir(parents=True, exist_ok=True)

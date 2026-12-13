@@ -16,6 +16,37 @@ server:
   workspace_dir: ./workspace      # git clone 代码的根目录
   releases_dir: ./releases        # 版本产物保留根目录（轮转清理依据）
 
+  # 等待队列上限：同时排队的发布超过这个数直接返回 429
+  queue_max: 20
+  # 对外访问前缀，通知消息里的详情链接用它拼
+  public_base_url: ""
+
+  # ---- 通知（可多条，逐条独立发送，单条失败不影响其它）----
+  # notify_on 是默认策略：failure（默认，只发失败/取消）/ all / off
+  notify_on: failure
+  # notify_channels:
+  #   - type: feishu            # feishu | dingtalk | wecom | slack | generic
+  #     url: https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+  #     secret: ""              # 群机器人加了「签名校验」才需要
+  #     when: failure           # 该渠道自己的策略（on 也行，但 YAML 会把 on 解析成 true）
+  #   - type: wecom
+  #     url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
+  #     when: all
+
+  # ---- 多用户与角色（不配则退回单 token = admin）----
+  # viewer 只读；operator 可发布/取消/回滚；admin 还能改配置、删服务
+  # users:
+  #   - name: cxb
+  #     token: "换成长随机串"
+  #     role: admin
+  #   - name: ops
+  #     token: "另一个长随机串"
+  #     role: operator
+
+  # 审计保留：超过 90 天且总量超过 2000 条的部分才清理
+  audit_keep_days: 90
+  audit_keep_min: 2000
+
 services:
   # ---------- 1. faq-platform：Spring Boot jar + systemd 裸跑 ----------
   - name: faq-platform
@@ -28,6 +59,15 @@ services:
     deploy_type: jar
     port: 8080
     keep_count: 3
+    # 自动发布（默认关闭）：在代码平台把 webhook 配到 /api/hooks/<服务名>，
+    # 推送到 branch_filter 命中的分支就自动入队发布。
+    # webhook:
+    #   enabled: true
+    #   provider: github           # github | gitee | gitlab | generic
+    #   secret: "与代码平台里填的 Webhook 密钥一致"
+    #   branch_filter: ["main"]    # 支持 glob，如 "release/*"
+    #   watch_paths: []            # 只在这些路径有改动时触发，空=任意改动
+    #   allow_ips: []              # 只接受这些来源 IP，空=不限
     build:
       workdir: .
       skip: false

@@ -21,9 +21,12 @@
         <span class="dot" id="engine-dot"></span>
         <span id="engine-text">加载中…</span>
       </span>
+      <span class="queue-chip" id="queue-chip" hidden title="等待中的发布"></span>
       <span class="current-deploy" id="current-deploy-wrap" hidden>
         当前发布：<code id="current-deploy-id"></code>
       </span>
+      <button type="button" id="audit-open" class="btn btn-ghost btn-small" hidden>审计</button>
+      <span class="user-chip" id="user-chip" hidden></span>
       <div class="token-box" id="token-box" hidden>
         <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
         <div class="token-fields" id="token-fields">
@@ -101,7 +104,7 @@
               <th>时间</th>
               <th>服务</th>
               <th>分支</th>
-              <th>触发人</th>
+              <th>触发 / 操作人</th>
               <th>状态</th>
               <th>Commit</th>
               <th>耗时</th>
@@ -146,6 +149,7 @@
         <button type="button" id="detail-close" class="btn btn-ghost btn-small">关闭</button>
       </div>
       <div class="drawer-meta" id="detail-meta"></div>
+      <div class="drawer-actions" id="detail-actions" hidden></div>
       <div class="tabs">
         <button type="button" class="tab active" data-tab="steps">步骤</button>
         <button type="button" class="tab" data-tab="log">日志</button>
@@ -175,6 +179,32 @@
   </div>
 
   <div class="toast" id="toast" hidden></div>
+
+  <!-- 版本列表 / 回滚 -->
+  <div class="modal-mask" id="releases-modal" hidden>
+    <div class="modal modal-wide">
+      <h3 id="releases-title">历史版本</h3>
+      <p class="modal-sub" id="releases-sub">选一个成功发布过的版本回滚，会跳过构建、直接还原产物并重启</p>
+      <div class="releases-list" id="releases-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="releases-close" class="btn btn-ghost">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 审计日志 -->
+  <div class="drawer-mask" id="audit-drawer" hidden>
+    <aside class="drawer">
+      <div class="drawer-head">
+        <h3>审计日志</h3>
+        <button type="button" id="audit-close" class="btn btn-ghost btn-small">关闭</button>
+      </div>
+      <div class="drawer-meta" id="audit-meta">最近 50 条：谁在什么时候做了什么</div>
+      <div class="drawer-body">
+        <div id="audit-list" class="audit-list"></div>
+      </div>
+    </aside>
+  </div>
 
   <script src="./app.js"></script>
 </body>

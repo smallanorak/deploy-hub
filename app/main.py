@@ -1,35 +1,42 @@
-"""FastAPI 入口：服务列表、触发发布、历史记录、SSE 实时日志。"""
+"""FastAPI 入口：服务列表、发布队列、自动发布入口、回滚、审计、SSE 实时日志。"""
 from __future__ import annotations
 
 import os
 import re
 import subprocess
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, events, service_store
-from .runner import BusyError, runner
+from . import db, events, service_store, webhook
+from .auth import User, client_ip, require, resolve
+from .runner import QueueFullError, runner
 from .settings import BASE_DIR, settings
 
-app = FastAPI(title="deploy-hub", version="0.1.0")
+MAX_HOOK_BODY = 256 * 1024
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init_db()
+    runner.start()  # 常驻 worker：即使没有新任务也等着队列
+    yield
+
+
+app = FastAPI(title="deploy-hub", version="0.2.0", lifespan=lifespan)
 
 db.init_db()
 
 WEB_DIR = BASE_DIR / "web"
 
-
-def _auth(request: Request) -> None:
-    if not settings.token:
-        return
-    auth = request.headers.get("Authorization", "")
-    expected = f"Bearer {settings.token}"
-    if auth != expected:
-        raise HTTPException(status_code=401, detail="无效或缺失的访问令牌")
+VIEWER = require("viewer")
+OPERATOR = require("operator")
+ADMIN = require("admin")
 
 
 class DeployBody(BaseModel):
@@ -42,27 +49,57 @@ class ServiceConfigBody(BaseModel):
     yaml: str
 
 
+class RollbackBody(BaseModel):
+    target: str = "previous"  # previous 或某个 deploy_id
+    reason: str = "手动回滚"
+
+
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$")
 _branch_cache: dict[str, tuple[float, list[str]]] = {}
 
 
+def _audit(request: Request, user: User, action: str, target: str = "", detail: str = "") -> None:
+    try:
+        db.add_audit(user.name, action, target, detail, client_ip(request))
+    except Exception:  # 审计写失败不能影响主流程
+        pass
+
+
 @app.get("/api/meta")
-def meta():
-    """公开探活接口：不返回敏感信息，前端据此判断是否需要显示令牌输入框。"""
+def meta(request: Request):
+    """公开探活接口：不返回敏感信息。带了有效令牌就顺带回身份，省一次请求。"""
+    user = None
+    try:
+        u = resolve(request)
+        if u.name != "anonymous":
+            user = {"name": u.name, "role": u.role}
+    except HTTPException:
+        user = None
     return {
-        "version": "0.1.0",
-        "engine_status": "running" if runner.busy else "idle",
+        "version": "0.2.0",
+        "engine_status": "running" if runner.busy else ("queued" if runner.queue_len else "idle"),
         "current_deploy_id": runner.current_id,
+        "queue_len": runner.queue_len,
+        "queue_max": runner.queue_max,
         "services_count": len(settings.services),
         "auth_enabled": bool(settings.token),
+        "user": user,
     }
 
 
+@app.get("/api/me")
+def me(user: User = Depends(VIEWER)):
+    return {"name": user.name, "role": user.role}
+
+
+# ---------------- 服务 ----------------
+
 @app.get("/api/services")
-def list_services(_: None = Depends(_auth)):
+def list_services(_: User = Depends(VIEWER)):
     out = []
     for svc in settings.services:
         last = db.last_deploy(svc["name"])
+        active = db.active_deploy_for(svc["name"])
         out.append({
             "name": svc["name"],
             "description": svc.get("description", ""),
@@ -72,26 +109,37 @@ def list_services(_: None = Depends(_auth)):
             "keep_count": svc.get("keep_count"),
             "git_url": (svc.get("git") or {}).get("url"),
             "branch": (svc.get("git") or {}).get("branch"),
+            "webhook": {
+                "enabled": webhook.enabled(svc),
+                "provider": webhook.provider(svc) if webhook.enabled(svc) else None,
+            },
+            "active": {
+                "id": active["id"], "status": active["status"],
+                "trigger": active.get("trigger"), "actor": active.get("trigger_actor"),
+            } if active else None,
             "last_deploy": {
                 "id": last["id"], "status": last["status"],
                 "finished_at": last["finished_at"], "commit": last["commit"],
+                "mode": last.get("mode"),
             } if last else None,
         })
     return out
 
 
 @app.get("/api/services/{name}")
-def service_detail(name: str, _: None = Depends(_auth)):
+def service_detail(name: str, _: User = Depends(VIEWER)):
     svc = settings.get_service(name)
     if not svc:
         raise HTTPException(404, "服务不存在")
     # 不回显任何疑似密钥字段
     safe = {k: v for k, v in svc.items() if k not in ("env",)}
+    if isinstance(safe.get("webhook"), dict):
+        safe["webhook"] = {**safe["webhook"], "secret": "***" if safe["webhook"].get("secret") else ""}
     return safe
 
 
 @app.get("/api/services/{name}/yaml")
-def service_yaml(name: str, _: None = Depends(_auth)):
+def service_yaml(name: str, _: User = Depends(VIEWER)):
     """给「编辑」弹窗用：返回可编辑的 YAML 文本（env 不回显）。"""
     svc = settings.get_service(name)
     if not svc:
@@ -100,48 +148,52 @@ def service_yaml(name: str, _: None = Depends(_auth)):
 
 
 @app.post("/api/services", status_code=201)
-def create_service(body: ServiceConfigBody, _: None = Depends(_auth)):
+def create_service(body: ServiceConfigBody, request: Request, user: User = Depends(ADMIN)):
     """新增服务：写回 services.local.yaml 并热重载，不需要重启进程。"""
     try:
         svc = service_store.upsert(service_store.parse_text(body.yaml), must_be_new=True)
     except service_store.ConfigError as exc:
         raise HTTPException(422, str(exc))
+    _audit(request, user, "service.create", svc["name"])
     return {"name": svc["name"], "services_count": len(settings.services)}
 
 
 @app.put("/api/services/{name}")
-def update_service(name: str, body: ServiceConfigBody, _: None = Depends(_auth)):
+def update_service(name: str, body: ServiceConfigBody, request: Request,
+                   user: User = Depends(ADMIN)):
     try:
         svc = service_store.upsert(service_store.parse_text(body.yaml), expect_name=name)
     except service_store.ConfigError as exc:
         raise HTTPException(422, str(exc))
+    _audit(request, user, "service.update", svc["name"])
     return {"name": svc["name"], "services_count": len(settings.services)}
 
 
 @app.delete("/api/services/{name}")
-def delete_service(name: str, _: None = Depends(_auth)):
-    if runner.current_id:
-        row = db.get_deploy(runner.current_id)
-        if row and row.get("service_name") == name:
-            raise HTTPException(409, "该服务正在发布，结束后再删除配置")
+def delete_service(name: str, request: Request, user: User = Depends(ADMIN)):
+    active = db.active_deploy_for(name)
+    if active:
+        raise HTTPException(409, "该服务正在排队或发布中，结束后再删除配置")
     if not service_store.remove(name):
         raise HTTPException(404, "服务不存在")
+    _audit(request, user, "service.delete", name)
     return {"deleted": name, "services_count": len(settings.services)}
 
 
 @app.post("/api/reload")
-def reload_config(_: None = Depends(_auth)):
+def reload_config(request: Request, user: User = Depends(ADMIN)):
     """手工改完 yaml 后调用：重读配置并热替换服务清单。"""
     try:
         settings.reload()
     except Exception as exc:  # YAML 写坏时不要打挂进程
         raise HTTPException(422, f"重新加载失败：{exc}")
+    _audit(request, user, "config.reload")
     return {"services_count": len(settings.services),
             "names": [s.get("name") for s in settings.services]}
 
 
 @app.get("/api/services/{name}/branches")
-def service_branches(name: str, refresh: bool = False, _: None = Depends(_auth)):
+def service_branches(name: str, refresh: bool = False, _: User = Depends(VIEWER)):
     """列出远端分支；结果缓存 60 秒，避免每次点开弹窗都连远程。"""
     svc = settings.get_service(name)
     if not svc:
@@ -182,8 +234,22 @@ def service_branches(name: str, refresh: bool = False, _: None = Depends(_auth))
     return {"default": default, "branches": names, "source": "remote"}
 
 
-@app.post("/api/services/{name}/deploy")
-async def deploy(name: str, body: DeployBody = DeployBody(), _: None = Depends(_auth)):
+# ---------------- 发布 / 队列 ----------------
+
+@app.get("/api/queue")
+def queue(_: User = Depends(VIEWER)):
+    return {
+        "queue_max": runner.queue_max,
+        "current": {
+            "deploy_id": runner.current_id,
+        } if runner.current_id else None,
+        "items": runner.snapshot(),
+    }
+
+
+@app.post("/api/services/{name}/deploy", status_code=202)
+async def deploy(name: str, request: Request, body: DeployBody = DeployBody(),
+                 user: User = Depends(OPERATOR)):
     svc = settings.get_service(name)
     if not svc:
         raise HTTPException(404, "服务不存在")
@@ -193,28 +259,160 @@ async def deploy(name: str, body: DeployBody = DeployBody(), _: None = Depends(_
     if branch and not _BRANCH_RE.match(branch):
         raise HTTPException(422, "分支名不合法")
     try:
-        deploy_id = await runner.trigger(svc, body.reason, branch)
-    except BusyError as exc:
-        raise HTTPException(409, str(exc))
-    return {"deploy_id": deploy_id, "status": "running", "branch": branch or (svc.get("git") or {}).get("branch") or "main"}
+        res = await runner.trigger(svc, body.reason, branch, actor=user.name)
+    except QueueFullError as exc:
+        raise HTTPException(429, str(exc))
+    _audit(request, user, "deploy.start", name,
+           f"branch={res['branch']} position={res.get('position')}")
+    if res.get("duplicate"):
+        return JSONResponse(
+            {"deploy_id": res["deploy_id"], "status": "queued", "duplicate": True,
+             "queued": True, "position": res.get("position"),
+             "branch": res["branch"], "message": "同一提交已在队列中，未重复排队"},
+            status_code=200)
+    return {"deploy_id": res["deploy_id"], "status": "queued", "queued": True,
+            "position": res.get("position"), "branch": res["branch"],
+            "ahead": max(0, (res.get("position") or 1) - 1)}
 
 
 @app.post("/api/deploys/{deploy_id}/cancel")
-def cancel(deploy_id: str, _: None = Depends(_auth)):
+def cancel(deploy_id: str, request: Request, user: User = Depends(OPERATOR)):
     ok = runner.cancel(deploy_id)
     if not ok:
         raise HTTPException(404, "没有可取消的进行中任务")
+    _audit(request, user, "deploy.cancel", deploy_id)
     return {"cancelled": deploy_id}
 
 
+# ---------------- 回滚 ----------------
+
+@app.get("/api/services/{name}/releases")
+def service_releases(name: str, _: User = Depends(VIEWER)):
+    """可回滚的目标版本（成功且有产物）。first 表示最近一次成功版本。"""
+    svc = settings.get_service(name)
+    if not svc:
+        raise HTTPException(404, "服务不存在")
+    rows = db.success_deploys(name, limit=20)
+    current_artifact = rows[0]["artifact"] if rows else None
+    return {
+        "service": name,
+        "deploy_type": svc.get("deploy_type"),
+        "rollback_supported": svc.get("deploy_type") in ("jar", "static", "docker"),
+        "releases": [
+            {**r, "is_current": r["artifact"] == current_artifact} for r in rows
+        ],
+    }
+
+
+@app.post("/api/services/{name}/rollback", status_code=202)
+async def rollback_service(name: str, request: Request, body: RollbackBody = RollbackBody(),
+                           user: User = Depends(OPERATOR)):
+    svc = settings.get_service(name)
+    if not svc:
+        raise HTTPException(404, "服务不存在")
+    if svc.get("deploy_type") not in ("jar", "static", "docker"):
+        raise HTTPException(409, f"{svc.get('deploy_type')} 类型不支持回滚")
+    if not svc.get("enabled", True):
+        raise HTTPException(409, "该服务已禁用")
+
+    target = (body.target or "previous").strip()
+    if target == "previous":
+        row = db.last_success_deploy(name)
+        if not row:
+            raise HTTPException(409, "没有可回滚的历史版本（还没有成功发布记录）")
+        target = row["id"]
+
+    row = db.get_deploy(target)
+    if not row or row.get("service_name") != name:
+        raise HTTPException(404, "回滚目标版本不存在或不属于该服务")
+    if row["status"] != "success":
+        raise HTTPException(409, "只能回滚到成功发布过的版本")
+    if not (row.get("artifact") or "").strip():
+        raise HTTPException(409, "目标版本没有产物标识（旧记录或异形部署），无法回滚")
+
+    try:
+        res = await runner.trigger(svc, f"回滚到 {target}", row.get("branch"),
+                                   actor=user.name, mode="rollback", parent_id=target)
+    except QueueFullError as exc:
+        raise HTTPException(429, str(exc))
+    _audit(request, user, "deploy.rollback", name, f"target={target} reason={body.reason}")
+    return {"deploy_id": res["deploy_id"], "status": "queued", "queued": True,
+            "target": target, "position": res.get("position"), "mode": "rollback"}
+
+
+# ---------------- 自动发布（webhook） ----------------
+
+@app.post("/api/hooks/{name}")
+async def hook(name: str, request: Request):
+    svc = settings.get_service(name)
+    if not svc:
+        raise HTTPException(404, "服务不存在")
+    if not webhook.enabled(svc):
+        raise HTTPException(404, "该服务未开启自动发布")
+
+    ip = client_ip(request)
+    if not webhook.allow_ip(svc, ip):
+        db.add_audit(f"webhook({webhook.provider(svc)})", "hook.denied", name, "来源 IP 不在白名单", ip)
+        raise HTTPException(403, "来源 IP 不在白名单")
+
+    body = await request.body()
+    if len(body) > MAX_HOOK_BODY:
+        raise HTTPException(413, "webhook 请求体过大")
+    headers = {k.lower(): v for k, v in request.headers.items()}
+
+    ok, msg = webhook.verify(svc, headers, body)
+    if not ok:
+        db.add_audit(f"webhook({webhook.provider(svc)})", "hook.denied", name, msg, ip)
+        raise HTTPException(401, msg)
+
+    payload = webhook.parse_body(body)
+    if not webhook.is_push_event(svc, headers, payload):
+        return {"ignored": "非 push 事件"}
+    info = webhook.parse(svc, payload)
+    if info["deleted"]:
+        return {"ignored": "分支删除事件，忽略"}
+
+    actor = f"webhook:{webhook.provider(svc)}"
+    db.add_audit(actor, "hook.received", name,
+                 f"branch={info['branch']} commit={info['commit'][:8]}", ip)
+
+    if not webhook.branch_allowed(svc, info["branch"]):
+        return {"ignored": f"分支 {info['branch'] or '(空)'} 不在自动发布范围"}
+    if not webhook.match_paths(svc, info["changed_paths"]):
+        return {"ignored": "变更文件不在 watch_paths 范围"}
+    if not svc.get("enabled", True):
+        return {"ignored": "服务已禁用"}
+
+    commit = (info["commit"] or "").strip()
+    if commit:
+        dup = db.recent_deploy_by_commit(name, commit)
+        if dup and dup["status"] in ("queued", "running", "success"):
+            return {"duplicate": True, "deploy_id": dup["id"], "status": dup["status"],
+                    "ignored": "该提交已发布过或正在排队"}
+
+    try:
+        res = await runner.trigger(svc, f"自动发布（{webhook.provider(svc)}）", info["branch"],
+                                   actor=actor, commit=commit)
+    except QueueFullError as exc:
+        db.add_audit(actor, "hook.queue_full", name, str(exc), ip)
+        raise HTTPException(503, str(exc))
+    db.add_audit(actor, "deploy.webhook", name,
+                 f"commit={commit[:8]} branch={info['branch']} deploy={res['deploy_id']}", ip)
+    return {"deploy_id": res["deploy_id"], "status": "queued",
+            "queued": True, "duplicate": res.get("duplicate", False),
+            "position": res.get("position"), "branch": info["branch"], "commit": commit}
+
+
+# ---------------- 历史 / 审计 ----------------
+
 @app.get("/api/deploys")
 def deploys(limit: int = 50, service: str | None = None, offset: int = 0,
-            _: None = Depends(_auth)):
+            _: User = Depends(VIEWER)):
     return db.list_deploys(limit=limit, service=service, offset=offset)
 
 
 @app.get("/api/deploys/{deploy_id}")
-def deploy_detail(deploy_id: str, _: None = Depends(_auth)):
+def deploy_detail(deploy_id: str, _: User = Depends(VIEWER)):
     row = db.get_deploy(deploy_id)
     if not row:
         raise HTTPException(404, "发布记录不存在")
@@ -222,7 +420,7 @@ def deploy_detail(deploy_id: str, _: None = Depends(_auth)):
 
 
 @app.get("/api/deploys/{deploy_id}/log")
-def deploy_log(deploy_id: str, _: None = Depends(_auth)):
+def deploy_log(deploy_id: str, _: User = Depends(VIEWER)):
     path = db.log_path(deploy_id)
     if not path.exists():
         raise HTTPException(404, "日志不存在")
@@ -230,7 +428,7 @@ def deploy_log(deploy_id: str, _: None = Depends(_auth)):
 
 
 @app.get("/api/deploys/{deploy_id}/stream")
-async def deploy_stream(deploy_id: str, _: None = Depends(_auth)):
+async def deploy_stream(deploy_id: str, _: User = Depends(VIEWER)):
     import json
 
     async def gen():
@@ -249,6 +447,12 @@ async def deploy_stream(deploy_id: str, _: None = Depends(_auth)):
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/audit")
+def audit(limit: int = 50, offset: int = 0, actor: str | None = None,
+          action: str | None = None, _: User = Depends(ADMIN)):
+    return db.list_audit(limit=limit, offset=offset, actor=actor, action=action)
 
 
 # 单页前端（web 目录由前端工程提供，未就绪时跳过挂载，不影响 API）

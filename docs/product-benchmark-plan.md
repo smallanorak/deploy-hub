@@ -350,3 +350,23 @@ server:
 - 不做通用 CI（不跑测试矩阵、不做 artifact 仓库）——deploy-hub 只负责"代码 → 运行"这一段。
 - 不做 PR 预览环境直到有真实需求（需要泛域名与端口池，成本远超收益）。
 - 不做插件市场与 360+ 一键服务（Coolify 的护城河，不是我们的战场）。
+## 15. 落地记录（2026-12-13）
+
+P0 五项已按第 6 节实施并在本地全链路验证（见 	ests/test_webhook.py、	ests/test_queue_rollback.py、	ests/smoke_test.py）：
+
+| 项 | 落地位置 | 验证方式 |
+|---|---|---|
+| P0-2 发布队列 | unner.py 单 worker + 内存队列；POST /deploy 返 202；GET /api/queue | 冒烟里连续两次发布，第二次 position 正确 |
+| P0-1 webhook | webhook.py + POST /api/hooks/{name} | 21 条单测；本地 generic 通道真实入队、同 commit 回 duplicate、错 token 401 |
+| P0-5 身份与审计 | uth.py + udit_log + GET /api/audit | 三档令牌实测：viewer 发布 403、operator 改配置 403、无令牌 401 |
+| P0-3 手动回滚 | POST /api/services/{name}/rollback + deployers.rollback_to_release | static 真实回滚成功（mode=rollback、parent_id 指向目标）；jar/static/docker 三形态单测 |
+| P0-4 通知渠道 | 
+otify.py 多渠道路由 | 本地 generic 接收端收到报文，含详情链接 |
+
+实施中修掉的两个坑：
+
+1. commit 原本只在发布结束才落库，导致 webhook 去重查不到排队/进行中的记录——改为入队即写 commit。
+2. YAML 1.1 会把 on: 解析成布尔键 	rue，通知渠道的 on 策略读不到——
+otify.py 同时认 on/True/when，文档统一写 when。
+
+尚未落地（P1/P2）：飞书/钉钉/企微真实群机器人未接（无地址），docker 回滚只能 retag 现有镜像（镜像被清理时会明确报错）。

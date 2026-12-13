@@ -10,16 +10,18 @@
 
 - **三种部署形态**：`jar`（systemd / nohup 裸跑）、`docker`（docker compose）、`static`（静态文件同步到 web_root）。
 - **服务配置化**：git 地址/分支、构建命令、产物路径、部署形态、端口、保留份数、健康检查全部在 `config/services.yaml` 声明。
-- **串行流水线**：checkout → preflight → build → deploy → healthcheck →（rollback）→ cleanup，全局一把锁，同时只跑一个发布；支持取消。
+- **串行流水线 + 发布队列**：checkout → preflight → build → deploy → healthcheck →（rollback）→ cleanup，单 worker 串行执行；同一时间到达的多次发布先进队列（`server.queue_max`，默认 20），不再直接拒掉，前端能看到「排第几、前面还有几个」。同服务同分支同 commit 自动去重。
+- **自动发布（webhook）**：按服务开启后，GitHub / Gitee / GitLab / 通用 webhook 推到指定分支即自动入队。各家用各自的签名头（GitHub `X-Hub-Signature-256` HMAC、Gitee/GitLab 明文 token），支持分支 glob 过滤、`watch_paths`、`allow_ips`、事件类型与删除分支过滤；同一 commit 已发布过直接回 `duplicate`，不重复构建。
 - **发布前预检**：构建之前先查目标目录是否可写、systemd 单元是否存在、磁盘余量是否够新包的三倍，权限/路径问题 1 秒内暴露，不用等构建完才失败。
 - **原子落包**：jar 先写同目录临时文件再 `os.replace`，不会出现「写了 20MB 的半包」；属主异常时给出可直接执行的 `chown` 提示。
-- **失败自动回滚**：健康检查不通过时，用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤。
+- **失败自动回滚 + 手动回滚**：健康检查不通过时用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤；也可以从「版本」列表把任一历史成功版本再发一遍——回滚模式跳过 checkout/build，直接把产物还原并重启，当前版本先另存为 `*.pre-rollback.*`。
 - **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色，详情抽屉看历史日志与实时面板同一套着色。
 - **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`）。
 - **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`。
 - **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 按 `keep_count` 轮转；symlink 切换留下的 `*.legacy-*` 实体目录同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
-- **结果通知**：配置 `server.notify_webhook` 后，发布结束推送一条 JSON（服务名、状态、commit、耗时、错误），默认只推失败，`notify_on: all` 可改成全量；推送失败只写日志，不影响发布。
-- **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 后所有 API 与页面请求需带 `Authorization: Bearer <token>`。
+- **多通知渠道**：`server.notify_channels` 可配多条（飞书 / 钉钉 / 企微 / Slack / 通用 JSON），逐条独立发送，单条失败不影响其它渠道、更不影响发布；支持飞书、钉钉的加签校验。旧的 `notify_webhook` 仍可用，等价于一条通用渠道。
+- **身份与审计**：`server.users` 配置 `viewer` / `operator` / `admin` 三档令牌；viewer 只读，operator 可发布、取消、回滚，admin 还能改服务配置、重载配置、删服务；不配 users 时退回「单 token = admin」。发布、取消、回滚、配置变更、webhook 收发全部写 `audit_log`（含操作人与来源 IP），保留 90 天且至少 2000 条。
+- **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 或 `server.users` 后，API 与页面请求需带 `Authorization: Bearer <token>`；`DEPLOY_HUB_TOKEN` 始终视为 admin，避免 users 配坏后彻底进不去。
 - **远程执行预留**：`app/executor.py` 定义了 `Executor` 抽象，本机 `LocalExecutor` 已实现，`RemoteSshExecutor` 占位待扩展，本期不启用。
 
 ## 目录结构
@@ -29,12 +31,14 @@ deploy-hub/
 ├── app/
 │   ├── main.py        # FastAPI 路由、SSE、静态首页
 │   ├── settings.py    # .env + services.yaml + services.local.yaml 深合并
-│   ├── db.py          # SQLite：deploys / deploy_steps，日志写文件
+│   ├── db.py          # SQLite：deploys / deploy_steps / audit_log，日志写文件
 │   ├── events.py      # 按 deploy_id 内存广播
 │   ├── executor.py    # Executor ABC + LocalExecutor（SSH 预留）
-│   ├── runner.py      # 流水线编排、全局串行锁、取消
+│   ├── auth.py        # 多用户令牌、角色判定、来源 IP
+│   ├── webhook.py     # webhook 签名校验、事件解析、分支/路径过滤
+│   ├── runner.py      # 队列 + 单 worker、流水线编排、回滚模式、取消
 │   ├── deployers.py   # jar / docker / static 部署 + 预检 + 健康检查 + 回滚
-│   ├── notify.py      # 发布结果 webhook 通知
+│   ├── notify.py      # 多渠道路由通知（飞书/钉钉/企微/Slack/generic）
 │   └── cleanup.py     # 目录/备份/日志/legacy 轮转、docker 镜像轮转
 ├── web/               # 原生 HTML/CSS/JS 单页，无框架无构建
 ├── config/
@@ -66,8 +70,10 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 9900
 本地冒烟测试（需先起 uvicorn）：
 
 ```powershell
-python tests/smoke_test.py          # 全链路：触发、并发拒绝、日志回放、串行
-python -m unittest tests.test_deploy_ops -v   # 备份轮转、原子替换、日志清理
+python tests/smoke_test.py          # 全链路：触发、排队、日志回放
+python -m unittest tests.test_deploy_ops -v      # 备份轮转、原子替换、日志清理
+python -m unittest tests.test_webhook -v         # 签名、事件解析、分支/路径过滤
+python -m unittest tests.test_queue_rollback -v  # 队列去重/上限/取消、三种形态回滚
 ```
 
 ## 服务配置
@@ -91,6 +97,12 @@ python -m unittest tests.test_deploy_ops -v   # 备份轮转、原子替换、�
 | `docker.image_patterns` | 镜像轮转匹配前缀，如 `faq/server:*` |
 | `static.source_dir` / `static.include` / `static.web_root` | 静态拷贝规则与目标目录 |
 | `healthcheck.url` | 留空跳过；`expect_status` 可单值或列表 |
+| `webhook.enabled` | `true` 才接收自动发布；默认关闭 |
+| `webhook.provider` | `github` / `gitee` / `gitlab` / `generic`，决定用哪个签名头 |
+| `webhook.secret` | 与代码平台里填的 Webhook 密钥一致；空则拒绝所有请求 |
+| `webhook.branch_filter` | 触发分支，支持 glob（`main`、`release/*`），空则用 `git.branch` |
+| `webhook.watch_paths` | 只有这些路径有改动才触发；`!` 前缀为排除；空=任意改动 |
+| `webhook.allow_ips` | 只接受这些来源 IP，空=不限 |
 | `keep_count` | 保留最近 N 份版本/镜像 |
 | `enabled` | `false` 时前端与 API 拒绝触发 |
 
@@ -102,17 +114,48 @@ python -m unittest tests.test_deploy_ops -v   # 备份轮转、原子替换、�
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `data_dir` / `workspace_dir` / `releases_dir` | `./data` 等 | 记录库、git 工作区、版本归档目录 |
+| `queue_max` | `20` | 等待队列上限，超过返回 429 |
+| `public_base_url` | 空 | 通知消息里的详情链接前缀 |
 | `log_keep_days` | `14` | 发布日志保留天数 |
 | `log_keep_min` | `50` | 无论多旧，至少保留最近这么多份日志 |
-| `notify_webhook` | 空 | 发布结果推送地址，留空即关闭 |
-| `notify_on` | `failure` | `failure`=只推失败/取消；`all`=全部；`off`=关闭 |
+| `audit_keep_days` / `audit_keep_min` | `90` / `2000` | 审计日志保留天数与下限条数 |
+| `users` | 空 | `[{name,token,role}]`，role 为 `viewer`/`operator`/`admin`；空则单 token 模式 |
+| `notify_webhook` | 空 | 旧的单地址通知，等价于一条通用渠道 |
+| `notify_channels` | 空 | 多渠道路由，见下 |
+| `notify_on` | `failure` | 默认策略：`failure`=只推失败/取消；`all`=全部；`off`=关闭 |
 
-`notify_webhook` 收到的报文：
+多通知渠道示例（`when` 就是该渠道自己的策略；写 `on` 也能用，但 YAML 会把裸 `on` 解析成布尔）：
+
+```yaml
+server:
+  notify_channels:
+    - type: feishu          # feishu | dingtalk | wecom | slack | generic
+      url: https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+      secret: ""            # 群机器人开了「签名校验」才填
+      when: failure
+    - type: wecom
+      url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
+      when: all
+```
+
+`generic` 渠道收到的报文：
 
 ```json
 {"source":"deploy-hub","event":"deployed","service":"faq-platform","deploy_id":"d6f48c03f43f",
- "status":"success","branch":"main","commit":"f053e427...","duration_ms":182340,"error":null}
+ "status":"success","branch":"main","commit":"f053e427...","duration_ms":182340,
+ "error":null,"actor":"cxb","mode":"deploy"}
 ```
+
+## 自动发布（webhook）
+
+1. 服务配置里打开 `webhook.enabled: true`，填 `provider` 与 `secret`，`/api/reload` 或重启生效。
+2. 在代码平台把 webhook 指到 `https://<你的域名>/hub/api/hooks/<服务名>`，内容类型 `application/json`。
+   - GitHub：Secret 填同一个值，会校验 `X-Hub-Signature-256`；
+   - Gitee：WebHook 密码填同一个值，校验 `X-Gitee-Token`；
+   - GitLab：Secret Token，校验 `X-Gitlab-Token`；
+   - 通用：请求头 `X-Deploy-Token` 或 body 里带 `{"branch":"main","commit":"<sha>"}`。
+3. 平台只处理 push 事件、非删除分支、命中 `branch_filter` 且命中 `watch_paths` 的推送；同一 commit 已经排过或发过会直接回 `duplicate`。
+4. 返回码：`200` 已处理（含忽略/去重），`401` 签名不对，`404` 服务不存在或未开启自动发布，`413` 报文过大（>256KB），`503` 队列满。
 
 ## 发布流程与保护
 
@@ -141,19 +184,33 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/meta` | 版本、引擎状态、当前发布、是否鉴权 |
-| GET | `/api/services` | 服务列表（含最近一次发布） |
-| GET | `/api/services/{name}` | 单个服务完整配置（剔除 env） |
+| GET | `/api/meta` | 版本、引擎状态、当前发布、队列长度、是否鉴权、当前身份 |
+| GET | `/api/me` | 当前用户与角色 |
+| GET | `/api/services` | 服务列表（含最近一次发布、排队/进行中、webhook 是否开启） |
+| GET | `/api/services/{name}` | 单个服务完整配置（剔除 env，webhook.secret 打码） |
 | GET | `/api/services/{name}/branches?refresh=false` | 远端分支列表（60 秒缓存，失败回落到默认分支） |
-| POST | `/api/services/{name}/deploy` | 触发发布，body `{"reason":"手动触发","branch":"develop"}`；`branch` 可省略（默认 main）；忙/禁用返回 409，分支名非法返回 422 |
-| POST | `/api/deploys/{id}/cancel` | 取消进行中任务 |
-| GET | `/api/deploys?limit=20&offset=0&service=` | 历史记录，按开始时间倒序分页；`limit` 上限 200 |
+| POST | `/api/services/{name}/deploy` | 触发发布并入队，body `{"reason":"手动触发","branch":"develop"}`；返回 `202 {deploy_id, queued, position, ahead}`，同提交重复返回 200 `{duplicate:true}`，队列满 429，禁用 409，分支非法 422 |
+| GET | `/api/queue` | 队列快照：`queue_max` / 当前执行 / 等待项（含位置与已等待秒数） |
+| POST | `/api/deploys/{id}/cancel` | 取消：排队项直接摘除，运行中置中断信号 |
+| GET | `/api/services/{name}/releases` | 可回滚版本列表（成功且有产物），标出当前线上版本 |
+| POST | `/api/services/{name}/rollback` | 回滚，body `{"target":"previous"}` 或某个 `deploy_id`；跳过构建直接还原产物并重启 |
+| POST | `/api/hooks/{name}` | 自动发布入口（不带 Bearer，靠签名自证） |
+| GET | `/api/deploys?limit=20&offset=0&service=` | 历史记录，按时间倒序分页；`limit` 上限 200 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
 | GET | `/api/deploys/{id}/log` | 全量日志纯文本 |
-| GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `done` / `failed` |
+| GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `step` / `done` / `failed` |
+| GET | `/api/audit?limit=50&offset=0&actor=&action=` | 审计日志（仅 admin） |
 
-设置令牌后，所有请求带 `Authorization: Bearer <token>`；前端令牌存 `localStorage`（key `dh_token`）。
+设置令牌后，请求带 `Authorization: Bearer <token>`；前端令牌存 `localStorage`（key `dh_token`）。
 页面支持 `?token=<token>` 直达登录：前端读取后写入 `localStorage` 并从地址栏抹掉。已保存令牌时顶栏只显示「令牌」按钮，点开才出现输入框；接口返回 401 时输入框自动展开。
+令牌对应 `server.users` 里的身份，顶栏显示「名字 · 角色」；退出登录清掉令牌即可。
+
+## 发布队列
+
+- 同一时刻只跑一个发布，其余进内存队列，按提交顺序执行。
+- 入队即落库（`status=queued`），前端卡片和顶栏都能看到排队数；取消排队项会把记录标成 `cancelled`。
+- 去重：同服务 + 同分支 + 同 commit 只排一次；webhook 侧同 commit 已 `queued/running/success` 也直接返回已有记录。
+- 上限 `server.queue_max`（默认 20），满了返回 429，避免一次推 100 个提交把机器压住。
 
 ### 分支选择
 
@@ -166,7 +223,10 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 
 - `.env`、`config/services.local.yaml`、`data/`、`releases/`、`workspace/`、`*.log` 均已 gitignore，禁止入库。
 - 仓库内只允许出现占位符，真实密码、密钥、服务器地址一律走服务器侧未跟踪文件。
-- 生产务必设置 `DEPLOY_HUB_TOKEN`，并由 nginx 提供 HTTPS。
+- 生产务必设置 `DEPLOY_HUB_TOKEN` 或 `server.users`，并由 nginx 提供 HTTPS。
+- `server.users[].token`、`webhook.secret`、通知渠道的 `url`/`secret` 一律写在 `services.local.yaml` 或服务器侧未跟踪文件，不要进 `services.yaml`。
+- webhook 入口不校验 Bearer，改用各家的签名头 + 可选 `allow_ips`；未配置 `secret` 时直接拒绝所有请求（不提供「裸奔」模式）。
+- 角色最小化：给自动化/巡检发 `viewer` 令牌，给日常发布的人 `operator`，只有需要改配置的人才给 `admin`。
 
 ## 部署
 
