@@ -929,16 +929,18 @@
     if (data.files && data.files.length) {
       var FILE_LABEL = { A: "新增", M: "修改", D: "删除", R: "改名", C: "复制", T: "换类型" };
       els.previewFiles.hidden = false;
-      data.files.forEach(function (f) {
+      data.files.slice(0, 6).forEach(function (f) {
         var chip = document.createElement("span");
         chip.className = "file-chip file-chip--" + esc(f.status);
         chip.innerHTML = "<b>" + esc(FILE_LABEL[f.status] || f.status) + "</b>" + esc(f.path);
         els.previewFiles.appendChild(chip);
       });
-      if (data.files_truncated) {
+      // 后端最多给 20 条，弹窗里只铺 6 条，其余用一句话带过，避免撑爆变更块
+      var shown = data.files.length;
+      if (data.files_truncated || data.files_changed > shown) {
         var rest = document.createElement("span");
         rest.className = "file-chip file-chip--more";
-        rest.textContent = "共 " + data.files_changed + " 个文件，只列前 20 个";
+        rest.textContent = "共 " + data.files_changed + " 个文件，这里列前 " + Math.min(6, shown) + " 个";
         els.previewFiles.appendChild(rest);
       }
     }

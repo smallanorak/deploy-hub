@@ -956,6 +956,7 @@ button.sync-tag:hover { filter: brightness(0.97); }
   max-height: 168px;
   overflow-y: auto;
   font-size: var(--fs-xs);
+  scrollbar-gutter: stable;
 }
 .preview-list li {
   display: flex;
@@ -973,8 +974,8 @@ button.sync-tag:hover { filter: brightness(0.97); }
   flex-wrap: wrap;
   gap: 4px;
   margin-top: var(--sp-8);
-  max-height: 96px;
-  overflow-y: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
 }
 .file-chip {
   display: inline-flex;
