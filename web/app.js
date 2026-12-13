@@ -69,6 +69,8 @@
     currentDeployWrap: $("current-deploy-wrap"),
     currentDeployId: $("current-deploy-id"),
     tokenBox: $("token-box"),
+    tokenFields: $("token-fields"),
+    tokenToggle: $("token-toggle"),
     tokenInput: $("token-input"),
     tokenSave: $("token-save"),
 
@@ -236,6 +238,7 @@
     if (resp.status === 401) {
       // 令牌缺失或错误时自动露出输入框，避免用户无处输入
       els.tokenBox.hidden = false;
+      els.tokenFields.hidden = false;
       throw new Error("鉴权失败：请在上方输入访问令牌");
     }
     var text = await resp.text();
@@ -267,7 +270,12 @@
         els.currentDeployWrap.hidden = true;
       }
       els.tokenBox.hidden = !meta.auth_enabled;
-      if (meta.auth_enabled && !els.tokenInput.value) els.tokenInput.value = getToken();
+      if (meta.auth_enabled) {
+        var saved = getToken();
+        // 已存令牌时收起输入框，只留一个「令牌」按钮，避免顶栏常驻一个密码框
+        els.tokenFields.hidden = !!saved;
+        els.tokenInput.value = els.tokenInput.value || saved;
+      }
       // 定时轮询时跟随引擎忙闲变化：任务结束自动刷新服务卡片与历史
       var busy = !!meta.current_deploy_id;
       if (state.busy !== busy) {
@@ -336,7 +344,9 @@
         '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
         '<dl class="card-meta">' +
           "<div><dt>端口</dt><dd>" +
-            (svc.port != null ? esc(svc.port) : '<span class="muted">静态站点</span>') + "</dd></div>" +
+            (svc.port != null && svc.port !== 0
+              ? esc(svc.port)
+              : '<span class="muted">静态站点</span>') + "</dd></div>" +
           "<div><dt>分支</dt><dd>" + esc(svc.branch || "—") + "</dd></div>" +
           "<div><dt>保留</dt><dd>" +
             (svc.keep_count != null ? esc(svc.keep_count) + " 份" : "—") + "</dd></div>" +
@@ -874,7 +884,12 @@
     els.tokenSave.addEventListener("click", function () {
       setToken(els.tokenInput.value.trim());
       toast("令牌已保存", "success");
+      els.tokenFields.hidden = true;
       loadMeta(); loadServices(); loadHistory();
+    });
+    els.tokenToggle.addEventListener("click", function () {
+      els.tokenFields.hidden = !els.tokenFields.hidden;
+      if (!els.tokenFields.hidden) els.tokenInput.focus();
     });
 
     els.reasonCancel.addEventListener("click", closeReasonModal);

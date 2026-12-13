@@ -160,6 +160,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 .current-deploy code { color: var(--text); font-size: var(--fs-xs); }
 
 .token-box { display: flex; align-items: center; gap: var(--sp-8); }
+.token-fields { display: flex; align-items: center; gap: var(--sp-8); }
 .token-box label { color: var(--text-muted); font-size: var(--fs-xs); }
 .token-box input {
   width: 176px;

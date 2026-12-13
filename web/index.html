@@ -25,9 +25,12 @@
         当前发布：<code id="current-deploy-id"></code>
       </span>
       <div class="token-box" id="token-box" hidden>
-        <label for="token-input">访问令牌</label>
-        <input type="password" id="token-input" placeholder="Bearer 令牌" autocomplete="off" />
-        <button type="button" id="token-save" class="btn btn-small">保存</button>
+        <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
+        <div class="token-fields" id="token-fields">
+          <label for="token-input">访问令牌</label>
+          <input type="password" id="token-input" placeholder="Bearer 令牌" autocomplete="off" />
+          <button type="button" id="token-save" class="btn btn-small">保存</button>
+        </div>
       </div>
     </div>
   </header>
