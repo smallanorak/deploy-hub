@@ -53,6 +53,9 @@
     </div>
   </header>
 
+  <!-- 平台自检提示：磁盘/内存水位，正常时不占位 -->
+  <div class="sys-banner" id="sys-banner" role="status" aria-live="polite" hidden></div>
+
   <main class="container">
     <!-- 服务卡片列表 -->
     <section class="section">
@@ -102,6 +105,7 @@
               <input type="checkbox" id="log-only-errors" /> 只看错误
             </label>
             <span class="log-hint" id="log-filter-count"></span>
+            <span class="log-hint stream-hint" id="stream-hint" hidden></span>
           </div>
         </div>
         <div id="active-log" class="log-body"></div>

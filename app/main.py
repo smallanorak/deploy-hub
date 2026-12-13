@@ -14,16 +14,23 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, db, events, notify, preview, service_store, webhook
+from . import auth, db, events, guard, notify, preview, service_store, webhook
 from .auth import User, client_ip, require, resolve
+from .executor import terminate_all
 from .runner import QueueFullError, runner
 from .settings import BASE_DIR, settings
 
 MAX_HOOK_BODY = 256 * 1024
+START_TS = time.time()
+LOCK_PATH = settings.data_dir / ".deploy-hub.lock"
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    ok, why = guard.acquire_instance_lock(LOCK_PATH)
+    if not ok:
+        # 起两个实例会抢同一个 SQLite 与 workspace，宁可起不来也别互相踩
+        raise RuntimeError(why)
     db.init_db()
     # 上一进程可能被 kill 在发布途中：先把僵尸任务收尾，界面不留在"进行中"
     try:
@@ -33,7 +40,15 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # 清理失败不能挡住启动
         print(f"[deploy-hub] 启动清理失败：{exc}", flush=True)
     runner.start()  # 常驻 worker：即使没有新任务也等着队列
-    yield
+    try:
+        yield
+    finally:
+        # 退出时把还在跑的构建树收掉：否则 systemd 重启后 mvn 变孤儿，
+        # 继续往 releases 里写产物，下一次发布就会踩到半个版本
+        killed = terminate_all()
+        if killed:
+            print(f"[deploy-hub] 退出清理：已终止 {killed} 个在跑的子进程", flush=True)
+        guard.release_instance_lock(LOCK_PATH)
 
 
 app = FastAPI(title="deploy-hub", version="0.2.0", lifespan=lifespan)
@@ -111,6 +126,31 @@ def _audit(request: Request, user: User, action: str, target: str = "", detail: 
         pass
 
 
+def _runtime_warnings() -> list[dict[str, str]]:
+    """磁盘 / 内存水位提示；前端顶栏据此显示黄条或红条。"""
+    out: list[dict[str, str]] = []
+    free = guard.disk_free_gb(settings.data_dir)
+    level = guard.classify_disk(free, settings.disk_warn_gb, settings.disk_block_gb)
+    if level == "blocked":
+        out.append({"level": "error",
+                    "text": f"磁盘仅剩 {free} GB，已停止接受新发布（阈值 {settings.disk_block_gb} GB）"})
+    elif level == "degraded":
+        out.append({"level": "warn", "text": f"磁盘剩余 {free} GB，建议清理 releases / 日志"})
+    mem = guard.memory_snapshot()
+    if mem["percent"] is not None and mem["percent"] >= settings.memory_warn_pct:
+        out.append({"level": "warn",
+                    "text": f"内存占用 {mem['percent']}%（{mem['used_mb']}/{mem['max_mb']} MB），"
+                            f"并行构建可能被 cgroup 杀掉"})
+    return out
+
+
+def _ensure_disk_headroom() -> None:
+    free = guard.disk_free_gb(settings.data_dir)
+    if guard.classify_disk(free, settings.disk_warn_gb, settings.disk_block_gb) == "blocked":
+        raise HTTPException(
+            507, f"磁盘仅剩 {free} GB（阈值 {settings.disk_block_gb} GB），先清理 releases 或日志再发布")
+
+
 @app.get("/api/meta")
 def meta(request: Request):
     """公开探活接口：不返回敏感信息。带了有效令牌就顺带回身份，省一次请求。"""
@@ -136,7 +176,42 @@ def meta(request: Request):
         # 只要配了 users 或 DEPLOY_HUB_TOKEN 任一，前端就需要露出令牌输入
         "auth_enabled": auth.auth_required(),
         "user": user,
+        "disk_free_gb": guard.disk_free_gb(settings.data_dir),
+        "warnings": _runtime_warnings(),
     }
+
+
+@app.get("/healthz")
+def healthz():
+    """给 systemd / Uptime Kuma / 云监控用的探活：不带鉴权，也不回任何敏感信息。"""
+    db_ok = True
+    db_error = ""
+    try:
+        db.ping()
+    except Exception as exc:
+        db_ok = False
+        db_error = str(exc)
+    free = guard.disk_free_gb(settings.data_dir)
+    mem = guard.memory_snapshot()
+    level = guard.classify_disk(free, settings.disk_warn_gb, settings.disk_block_gb)
+    status = "ok" if db_ok and level != "blocked" else ("degraded" if db_ok else "error")
+    body = {
+        "status": status,
+        "version": "0.2.0",
+        "uptime_sec": int(time.time() - START_TS),
+        "engine_status": "running" if runner.busy else "idle",
+        "running": len(runner.running),
+        "queue_len": runner.queue_len,
+        "max_parallel": runner.max_parallel,
+        "disk_free_gb": free,
+        "disk_level": level,
+        "mem_used_mb": mem["used_mb"],
+        "mem_max_mb": mem["max_mb"],
+        "mem_percent": mem["percent"],
+        "db_ok": db_ok,
+        "db_error": db_error,
+    }
+    return JSONResponse(body, status_code=200 if db_ok else 503)
 
 
 @app.get("/api/me")
@@ -338,6 +413,7 @@ async def deploy(name: str, request: Request, body: DeployBody = DeployBody(),
         raise HTTPException(404, "服务不存在")
     if not svc.get("enabled", True):
         raise HTTPException(409, "该服务已禁用")
+    _ensure_disk_headroom()
     branch = (body.branch or "").strip() or None
     if branch and not _BRANCH_RE.match(branch):
         raise HTTPException(422, "分支名不合法")
@@ -445,6 +521,7 @@ async def hook(name: str, request: Request):
         raise HTTPException(404, "服务不存在")
     if not webhook.enabled(svc):
         raise HTTPException(404, "该服务未开启自动发布")
+    _ensure_disk_headroom()
 
     ip = client_ip(request)
     if not webhook.allow_ip(svc, ip):
@@ -529,8 +606,15 @@ def deploy_detail(deploy_id: str, _: User = Depends(VIEWER)):
     return row
 
 
+def _slice_log_lines(lines: list[str], offset: int) -> tuple[list[str], int]:
+    """按前端已渲染行数切片；offset 越界/为负都夹到合法范围。"""
+    total = len(lines)
+    start = max(0, min(int(offset or 0), total))
+    return lines[start:], start
+
+
 @app.get("/api/deploys/{deploy_id}/log")
-def deploy_log(deploy_id: str, _: User = Depends(VIEWER)):
+def deploy_log(deploy_id: str, offset: int = 0, _: User = Depends(VIEWER)):
     row = db.get_deploy(deploy_id)
     if not row:
         raise HTTPException(404, "发布记录不存在")
@@ -540,9 +624,17 @@ def deploy_log(deploy_id: str, _: User = Depends(VIEWER)):
     lines, truncated = _read_log_tail(path)
     if truncated:
         lines = [f"（日志过长，仅显示最后 {LOG_TAIL_LINES} 行）", *lines]
-    return PlainTextResponse("\n".join(lines) + "\n",
+    total = len(lines)
+    # offset = 前端已渲染的行数：断线重连/降级轮询时只要增量，避免整段重刷
+    tail, start = _slice_log_lines(lines, offset)
+    body = "\n".join(tail)
+    return PlainTextResponse(body + ("\n" if body else ""),
                              media_type="text/plain; charset=utf-8",
-                             headers={"X-Log-Truncated": "1" if truncated else "0"})
+                             headers={
+                                 "X-Log-Truncated": "1" if truncated else "0",
+                                 "X-Log-Total": str(total),
+                                 "X-Log-Offset": str(start),
+                             })
 
 
 @app.get("/api/deploys/{deploy_id}/stream")

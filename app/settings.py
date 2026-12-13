@@ -56,6 +56,13 @@ class Settings:
             "DEPLOY_HUB_MAX_PARALLEL", server.get("max_parallel", 1))))
         # 对外访问前缀，用于通知里的详情链接
         self.public_base_url = str(server.get("public_base_url") or "").rstrip("/")
+        # 磁盘水位：低于 warn 顶栏黄条，低于 block 直接拒绝新发布（长构建会把盘写满）
+        self.disk_warn_gb = float(os.environ.get(
+            "DEPLOY_HUB_DISK_WARN_GB", server.get("disk_warn_gb", 2)))
+        self.disk_block_gb = float(os.environ.get(
+            "DEPLOY_HUB_DISK_BLOCK_GB", server.get("disk_block_gb", 0.5)))
+        # 内存水位：超过这个百分比顶栏提示，避免并行构建把 cgroup 顶爆
+        self.memory_warn_pct = float(server.get("memory_warn_pct", 80))
         # 审计保留：超过 keep_days 天且总量超过 keep_min 的部分才清理
         self.audit_keep_days = int(server.get("audit_keep_days", 90))
         self.audit_keep_min = int(server.get("audit_keep_min", 2000))
@@ -105,6 +112,9 @@ class Settings:
         self.log_keep_min = int(server.get("log_keep_min", self.log_keep_min))
         self.audit_keep_days = int(server.get("audit_keep_days", self.audit_keep_days))
         self.audit_keep_min = int(server.get("audit_keep_min", self.audit_keep_min))
+        self.disk_warn_gb = float(server.get("disk_warn_gb", self.disk_warn_gb))
+        self.disk_block_gb = float(server.get("disk_block_gb", self.disk_block_gb))
+        self.memory_warn_pct = float(server.get("memory_warn_pct", self.memory_warn_pct))
         self.public_base_url = str(
             server.get("public_base_url") or self.public_base_url).rstrip("/")
 

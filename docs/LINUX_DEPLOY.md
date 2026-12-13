@@ -171,6 +171,24 @@ journalctl -u deploy-hub -f
 
 本机自测：`curl -H "Authorization: Bearer <token>" http://127.0.0.1:9900/api/meta`。
 
+探活（不需要令牌，可直接挂监控）：`curl http://127.0.0.1:9900/healthz`，返回 `status` / `disk_level` /
+`running` / `queue_len` / `db_ok`。`db_ok=false` 时是 503，配合 systemd 或外部拨测能第一时间发现库不可用。
+
+**资源上限**：单元里的 `MemoryMax` 是整个 cgroup 的上限，**包含它拉起的 mvn/npm 子进程**。Maven 构建默认
+`MAVEN_OPTS=-Xmx700m`，所以 `max_parallel: 3` + 两个重构建并行时，1024M 会被打满并触发 cgroup OOM kill。
+建议按机器给值：
+
+| 机器内存 | `MemoryMax` | `max_parallel` | 说明 |
+|---|---|---|---|
+| 2G | 1024M | 1 | 只能串行，重构建 weight 2 |
+| 3.7G（4C 小机） | 1536M | 3 | 一个重构建 + 一个轻任务并行；重构建同时只跑一个 |
+| 8G+ | 2560M | 4 | 两个重构建也能并行 |
+
+`MemoryMax` 超限时进程会被直接杀掉而不是变慢，所以宁可留余量，把并行度交给 `weight` 控制。
+
+**单实例**：平台在 `data_dir/.deploy-hub.lock` 写 pid，重复启动会失败并打印持有者 pid；`kill -9` 后残留的锁
+会在下次启动自动接管，不需要手工删锁文件。
+
 ## 5. nginx 反代 + HTTPS
 
 ```bash
@@ -261,6 +279,12 @@ sudo chown -R "$USER:$USER" /var/www/xiushenji
 | Maven 构建慢/失败 | 服务器内存、JDK17、仓库网络；可在 .env 配 Maven 镜像 |
 | 健康检查超时 | 先 curl 本机端口确认服务真起来了；放宽 expect_status |
 | MySQL 连不上 | 确认从服务器访问内网 MySQL，安全组/白名单放行 |
+| 启动即退出，日志写「已有实例在运行（pid ...）」 | 上一个进程还活着（`ps -p <pid>`）。确认要替换时先 `systemctl stop deploy-hub`；pid 已死会自动接管，无需手工删锁 |
+| 发布返回 507 | 磁盘剩余低于 `disk_block_gb`（默认 0.5G）；`df -h` 看数据盘，清理旧 releases/日志后再发 |
+| 顶栏黄色横幅「磁盘剩余」/「内存占用」 | `degraded` 但可发布；按提示清磁盘或调 `max_parallel` / 服务 `weight`，或按上表提高 `MemoryMax` |
+| `/healthz` 返回 503 | 数据库打不开，看 `db_error`；多为 SQLite 数据目录权限或磁盘满 |
+| 日志面板提示「连接不稳定，正在重连」 | 正常自愈过程（1/2/4/8/8 秒退避）；持续不恢复会转成「每 3 秒补拉」，此时看 nginx 是否断流、平台是否重启 |
+| 发布被中断后日志停在半截 | 平台重启会把残留任务标失败；重新发布即可，子进程已被清理不会残留 |
 
 ## 9. 双仓推送
 

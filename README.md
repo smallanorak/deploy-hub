@@ -139,6 +139,9 @@ python -m unittest tests.test_preview tests.test_parallel tests.test_parallel_di
 | `notify_webhook` | 空 | 旧的单地址通知，等价于一条通用渠道 |
 | `notify_channels` | 空 | 多渠道路由，见下 |
 | `notify_on` | `failure` | 默认策略：`failure`=只推失败/取消；`all`=全部；`off`=关闭 |
+| `disk_warn_gb` | `2` | 数据盘剩余低于该值：顶栏告警 + `/healthz` 标 `degraded`，仍允许发布。环境变量 `DEPLOY_HUB_DISK_WARN_GB` |
+| `disk_block_gb` | `0.5` | 剩余低于该值：拒绝新发布（HTTP 507），避免构建到一半写满盘。环境变量 `DEPLOY_HUB_DISK_BLOCK_GB` |
+| `memory_warn_pct` | `80` | cgroup/系统内存占用超过该百分比时顶栏提示「并行构建可能被杀」 |
 
 多通知渠道示例（`when` 就是该渠道自己的策略；写 `on` 也能用，但 YAML 会把裸 `on` 解析成布尔）：
 
@@ -196,11 +199,27 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 
 需要人工修复时按提示执行 `sudo chown -R $(id -un):$(id -gn) /opt/apps/faq` 即可，不必每次都 chown 单个 jar。
 
+## 健康检查与自保
+
+`GET /healthz` 不需要令牌，给 systemd / 负载均衡 / 监控探活用：
+
+```json
+{"status":"ok","version":"0.2.0","uptime_sec":81234,"engine_status":"idle","running":0,
+ "queue_len":0,"max_parallel":3,"disk_free_gb":12.4,"disk_level":"ok",
+ "mem_used_mb":null,"mem_max_mb":null,"mem_percent":null,"db_ok":true,"db_error":""}
+```
+
+- `status` 为 `ok` / `degraded`（磁盘偏低但可发布）/ `blocked`（磁盘近满，拒绝新发布）；数据库 `SELECT 1` 失败时返回 **503**，`db_error` 带原因。
+- 单实例锁：启动时在 `data_dir/.deploy-hub.lock` 写 pid，第二个实例会直接启动失败并打印持有者 pid，避免两个进程抢同一个 SQLite 和发布目录。进程被 `kill -9` 留下的锁会在下次启动时按 pid 存活情况自动接管。
+- 磁盘保护：剩余低于 `disk_block_gb` 时手动发布与 webhook 都返回 507，日志写明剩余空间；顶栏同时显示黄/红横幅。
+- 退出时给所有在跑的子进程发终止信号，不会留下孤儿 `mvn` / `npm`。
+- 日志流：SSE 断线按 1/2/4/8/8 秒退避重连 5 次，重连时带 `offset` 只补新行；仍失败则降级为每 3 秒 `GET /log?offset=N` 补拉，日志面板顶部会显示当前状态。
+
 ## API 一览
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/meta` | 版本、引擎状态、当前发布、正在运行列表 `running`、并发上限 `max_parallel`、队列长度、是否鉴权、当前身份 |
+| GET | `/api/meta` | 版本、引擎状态、当前发布、正在运行列表 `running`、并发上限 `max_parallel`、队列长度、是否鉴权、当前身份、磁盘余量 `disk_free_gb`、平台自检提示 `warnings` |
 | GET | `/api/me` | 当前用户与角色 |
 | GET | `/api/services` | 服务列表（含最近一次发布、线上当前版本 `current`、耗时中位数 `typical_ms`、排队/进行中、webhook 是否开启） |
 | GET | `/api/services/{name}` | 单个服务完整配置（剔除 env，webhook.secret 打码） |
@@ -215,7 +234,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/deploys?limit=20&offset=0&service=&status=&q=&since=&until=` | 历史记录，按时间倒序分页；`limit` 上限 200；`status` 取 `queued/running/success/failed/cancelled`；`q` 匹配 commit/触发方式/操作人/服务名；`since`、`until` 为 ISO 时间闭区间 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
 | GET | `/api/services/{name}/preview?branch=main` | 发布前变更预览：上次成功发布到远端最新提交的提交列表（最多 20 条）、改动文件数与增删行；取不到时返回 `available:false` + 中文 `reason`，不阻塞发布 |
-| GET | `/api/deploys/{id}/log` | 全量日志纯文本 |
+| GET | `/api/deploys/{id}/log?offset=N` | 日志纯文本；带 `offset`（已渲染行数）时只返增量，响应头 `X-Log-Total` / `X-Log-Offset` / `X-Log-Truncated` 便于前端对齐 |
 | GET | `/api/deploys/{id}/stream?offset=N` | SSE：`line` / `commit` / `step` / `done` / `failed`。任务已结束时整段回放日志后收尾；`offset` 为前端已回填的行数，后端只补后面的行，避免界面出现重复日志 |
 | GET | `/api/audit?limit=50&offset=0&actor=&action=` | 审计日志（仅 admin） |
 | GET | `/api/notify` | 已配置的通知渠道（地址打码、是否加签）与默认策略 |

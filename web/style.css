@@ -186,6 +186,28 @@ code, pre, .mono { font-family: var(--font-mono); }
   margin: 0 auto;
   padding: var(--sp-24);
 }
+
+/* 平台自检横幅：磁盘/内存水位，贴在顶栏下方，不挤压主内容布局 */
+.sys-banner {
+  position: sticky;
+  top: 56px;
+  z-index: 19;
+  padding: var(--sp-8) var(--sp-24);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  border-bottom: 1px solid transparent;
+}
+.sys-banner--warn {
+  background: #fff8e6;
+  border-bottom-color: #f3d489;
+  color: #8a5a00;
+}
+.sys-banner--error {
+  background: var(--failed-bg);
+  border-bottom-color: #f0b4ad;
+  color: var(--failed);
+}
+.stream-hint { color: #8a5a00; }
 .section { margin-bottom: var(--sp-32); }
 
 .section-head {
@@ -1204,6 +1226,8 @@ code, pre, .mono { font-family: var(--font-mono); }
 }
 
 @media (max-width: 640px) {
+  /* 窄屏顶栏会折成多行，sticky 的固定偏移会盖住首屏，干脆让它跟随滚动 */
+  .sys-banner { position: static; }
   .topbar {
     padding: 8px var(--sp-16);
     min-height: 52px;

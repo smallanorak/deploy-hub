@@ -36,6 +36,12 @@ def _conn() -> sqlite3.Connection:
     return conn
 
 
+def ping() -> None:
+    """一次最便宜的读写探测，供 /healthz 判断数据库是否可用。"""
+    with _conn() as c:
+        c.execute("SELECT 1").fetchone()
+
+
 def init_db() -> None:
     with _lock, _conn() as c:
         c.executescript(

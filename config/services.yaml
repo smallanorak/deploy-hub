@@ -22,6 +22,12 @@ server:
   # 每个服务按自身 weight（默认 1）占用额度，重构建服务配 weight: 2
   # 也可用环境变量 DEPLOY_HUB_MAX_PARALLEL 覆盖
   max_parallel: 1
+  # 磁盘水位：低于 warn 顶栏告警但仍可发布；低于 block 直接拒绝新发布（507）
+  # 环境变量 DEPLOY_HUB_DISK_WARN_GB / DEPLOY_HUB_DISK_BLOCK_GB 可覆盖
+  disk_warn_gb: 2
+  disk_block_gb: 0.5
+  # 内存占用超过该百分比时顶栏提示，配合 max_parallel 判断并行是否给多了
+  memory_warn_pct: 80
   # 对外访问前缀，通知消息里的详情链接用它拼
   public_base_url: ""
 

@@ -68,6 +68,7 @@
     historyRange: "",      // "" | "today" | "week"，对应工具栏两个时间 chip
     serviceFilter: "",     // 服务列表过滤词（名称 / 分组 / 描述）
     previewSeq: 0,         // 变更预览请求序号，避免旧响应回填新弹窗
+    warnSig: "",           // 磁盘/内存提示签名：没变就不重绘顶栏横幅
     historyLoading: false
   };
 
@@ -91,6 +92,8 @@
     logFilter: $("log-filter"),
     logOnlyErrors: $("log-only-errors"),
     logFilterCount: $("log-filter-count"),
+    streamHint: $("stream-hint"),
+    sysBanner: $("sys-banner"),
     userChip: $("user-chip"),
     auditOpen: $("audit-open"),
     notifyOpen: $("notify-open"),
@@ -315,6 +318,7 @@
       state.metaError = false;
       state.meta = meta;
       els.version.textContent = "v" + (meta.version || "");
+      renderWarnings(meta.warnings || []);
       var running = meta.engine_status === "running";
       var runCount = (meta.running || []).length || (running ? 1 : 0);
       els.engineDot.className = "dot " + (running ? "dot-running" : "dot-idle");
@@ -904,20 +908,92 @@
     // 轮询步骤与状态（步骤事件不落 SSE，靠详情接口刷新）
     state.active.pollTimer = setInterval(refreshActiveDetail, 3000);
 
-    // 订阅 SSE（fetch + ReadableStream，便于携带 Authorization 头）
-    // 带上已回填的行数：发布很快时订阅到的可能已是终态任务，后端会整段回放，
-    // 不跳过已回填部分界面就会出现两份同样的日志。
-    streamDeploy(deployId, {
-      onLine: appendLog,
-      onCommit: function (c) { if (c) appendLog("[commit] " + c); },
-      onStep: function () { refreshActiveDetail(true); },
-      onDone: function (info) { finishActive(info.status, info.commit, info.error); },
-      onFailed: function (info) { finishActive(info.status || "failed", info.commit, info.error); }
-    }, prefilled).catch(function (e) {
-      appendLog("[stream] 日志流中断：" + e.message);
-    });
+    // 订阅 SSE（fetch + ReadableStream，便于携带 Authorization 头）；断线会自动重连
+    followStream(deployId, prefilled);
 
     els.activeSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  // 平台自检提示：磁盘/内存水位。同一组提示不重复播报，变化时才重绘
+  function renderWarnings(list) {
+    if (!els.sysBanner) return;
+    var sig = (list || []).map(function (w) { return w.level + "|" + w.text; }).join(";");
+    if (sig === state.warnSig) return;
+    state.warnSig = sig;
+    if (!list || !list.length) {
+      els.sysBanner.hidden = true;
+      els.sysBanner.textContent = "";
+      return;
+    }
+    var level = list.some(function (w) { return w.level === "error"; }) ? "error" : "warn";
+    els.sysBanner.className = "sys-banner sys-banner--" + level;
+    els.sysBanner.textContent = list.map(function (w) { return w.text; }).join(" · ");
+    els.sysBanner.hidden = false;
+  }
+
+  // 实时日志断线重连：指数退避（1/2/4/8/8s，最多 5 次），仍连不上就降级为每 3 秒补拉
+  async function followStream(deployId, startOffset) {
+    var offset = startOffset || 0;
+    var attempt = 0;
+    while (state.active && state.active.deployId === deployId && !state.active.done) {
+      try {
+        await streamDeploy(deployId, {
+          onLine: appendLog,
+          onCommit: function (c) { if (c) appendLog("[commit] " + c); },
+          onStep: function () { refreshActiveDetail(true); },
+          onDone: function (info) { finishActive(info.status, info.commit, info.error); },
+          onFailed: function (info) { finishActive(info.status || "failed", info.commit, info.error); }
+        }, offset);
+        return;
+      } catch (e) {
+        if (!state.active || state.active.deployId !== deployId || state.active.done) return;
+        attempt += 1;
+        if (attempt > 5) {
+          startLogPolling(deployId);
+          return;
+        }
+        var wait = Math.min(8000, 1000 * Math.pow(2, attempt - 1));
+        appendLog("[stream] 日志流中断（" + e.message + "），" + (wait / 1000) +
+                  "s 后第 " + attempt + " 次重连");
+        setStreamHint("连接不稳定，正在重连…");
+        await sleep(wait);
+        // 重连从已渲染的行数继续，避免整段重复
+        offset = (state.active.lines || []).length;
+      }
+    }
+  }
+
+  // 降级路径：不推流了，按行号增量补拉，最多延迟 3 秒
+  function startLogPolling(deployId) {
+    if (!state.active || state.active.done) return;
+    if (state.active.logTimer) return;
+    setStreamHint("实时日志已断开，改为每 3 秒补拉");
+    appendLog("[stream] 重连失败，改为轮询补拉日志（不影响远端执行）");
+    state.active.logTimer = setInterval(async function () {
+      if (!state.active || state.active.done || state.active.deployId !== deployId) {
+        clearInterval(state.active && state.active.logTimer);
+        return;
+      }
+      try {
+        var offset = (state.active.lines || []).length;
+        var resp = await fetch("/api/deploys/" + encodeURIComponent(deployId) + "/log?offset=" + offset,
+                               { headers: authHeaders() });
+        if (resp.ok) {
+          var text = await resp.text();
+          if (text) appendLog(text);
+        }
+      } catch (e) { /* 下一轮再试 */ }
+    }, 3000);
+  }
+
+  function setStreamHint(text) {
+    if (!els.streamHint) return;
+    els.streamHint.textContent = text || "";
+    els.streamHint.hidden = !text;
   }
 
   // 任务结束后用完整日志重刷，避免订阅/回填竞态导致首尾缺行
@@ -958,6 +1034,8 @@
     if (!state.active || state.active.done) return;
     state.active.done = true;
     if (state.active.pollTimer) { clearInterval(state.active.pollTimer); state.active.pollTimer = null; }
+    if (state.active.logTimer) { clearInterval(state.active.logTimer); state.active.logTimer = null; }
+    setStreamHint("");
 
     var banner = els.activeBanner;
     banner.hidden = false;
@@ -982,9 +1060,11 @@
   function closeActivePanel(refresh) {
     if (state.active) {
       if (state.active.pollTimer) clearInterval(state.active.pollTimer);
+      if (state.active.logTimer) clearInterval(state.active.logTimer);
       state.active = null;
     }
     els.activeSection.hidden = true;
+    setStreamHint("");
     if (refresh !== false) { loadMeta(); loadServices(); loadHistory(); }
   }
 

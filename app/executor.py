@@ -19,6 +19,35 @@ class ExecutorTimeout(RuntimeError):
     """命令超过约定时长仍未结束，子进程树已被终止。"""
 
 
+# 全局登记正在跑的子进程：进程收到 SIGTERM 时统一收掉，避免构建变孤儿
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE: dict[int, subprocess.Popen] = {}
+
+
+def terminate_all() -> int:
+    """终止所有登记中的子进程树，返回处理数量（供平台退出时调用）。"""
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE.values())
+        _ACTIVE.clear()
+    posix = not sys.platform.startswith("win")
+    for proc in procs:
+        try:
+            LocalExecutor._terminate_tree(proc, posix)
+        except Exception:
+            pass
+    return len(procs)
+
+
+def _register(proc: subprocess.Popen) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE[proc.pid] = proc
+
+
+def _unregister(proc: subprocess.Popen) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE.pop(proc.pid, None)
+
+
 class Executor(ABC):
     name = "base"
 
@@ -61,6 +90,7 @@ class LocalExecutor(Executor):
             start_new_session=posix,
         )
         assert proc.stdout is not None
+        _register(proc)
         reader = threading.Thread(target=self._pump, args=(proc, on_line), daemon=True)
         reader.start()
 
@@ -71,6 +101,7 @@ class LocalExecutor(Executor):
                 reader.join(timeout=2)
                 on_line("stderr", "[deploy-hub] 收到取消信号，已终止子进程树")
                 self._close_pipe(proc)
+                _unregister(proc)
                 return -1
             if deadline is not None and time.monotonic() > deadline:
                 self._terminate_tree(proc, posix)
@@ -78,6 +109,7 @@ class LocalExecutor(Executor):
                 msg = f"[deploy-hub] 命令超过 {int(timeout)} 秒仍未结束，已终止子进程树"
                 on_line("stderr", msg)
                 self._close_pipe(proc)
+                _unregister(proc)
                 raise ExecutorTimeout(msg)
             if cancel is not None:
                 cancel.wait(0.3)
@@ -86,6 +118,7 @@ class LocalExecutor(Executor):
 
         reader.join(timeout=5)
         self._close_pipe(proc)
+        _unregister(proc)
         return proc.returncode or 0
 
     @staticmethod
