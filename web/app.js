@@ -1090,6 +1090,10 @@ function findService(name) {
         '<p class="modal-hint">' + res.ok + "/" + res.total + " 条送达</p>";
       toast((res.ok === res.total ? "通知渠道全部正常" : "有渠道失败，见列表"), res.ok !== res.total);
     } catch (e) {
+      if (e.status === 404) {
+        els.notifyList.innerHTML = '<p class="empty-hint">还没有配置通知渠道：在服务端 YAML 的 server.notify_channels 里加一条，配完点「重新发送」</p>';
+        return;
+      }
       els.notifyList.innerHTML = '<p class="empty-hint">自检失败：' + esc(e.message) + "</p>";
       toast("通知自检失败：" + e.message, true);
     }
