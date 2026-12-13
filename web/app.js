@@ -649,32 +649,45 @@
     if (refresh !== false) { loadMeta(); loadServices(); loadHistory(); }
   }
 
+  // 单行日志着色：阶段行/错误/stderr/阶段标签/普通输出
+  function buildLogNode(ln) {
+    var div = document.createElement("div");
+    div.className = "log-line";
+    if (/^=====/.test(ln)) {
+      div.className += " log-stage";
+      div.textContent = ln;
+    } else if (/^\[error\]/.test(ln) || /(Exception|Traceback|失败)/.test(ln)) {
+      div.className += " log-err";
+      div.textContent = ln;
+    } else if (/^\[stderr\]/.test(ln)) {
+      div.className += " log-warn";
+      div.textContent = ln;
+    } else {
+      var m = ln.match(/^\[([a-z]+)\]\s?([\s\S]*)$/);
+      if (m) {
+        div.innerHTML = '<span class="log-tag">' + esc(m[1]) + "</span>" + esc(m[2]);
+      } else {
+        div.className += " log-dim";
+        div.textContent = ln;
+      }
+    }
+    return div;
+  }
+
+  // 全量渲染（详情抽屉里看历史日志时用，和实时面板保持同一套着色）
+  function renderLogInto(el, text) {
+    el.innerHTML = "";
+    String(text || "").split("\n").forEach(function (ln) {
+      if (ln === "") return;
+      el.appendChild(buildLogNode(ln));
+    });
+  }
+
   function appendLog(text) {
     if (!text) return;
-    var lines = String(text).split("\n");
-    lines.forEach(function (ln) {
+    String(text).split("\n").forEach(function (ln) {
       if (ln === "") return;
-      var div = document.createElement("div");
-      div.className = "log-line";
-      if (/^=====/.test(ln)) {
-        div.className += " log-stage";
-        div.textContent = ln;
-      } else if (/^\[error\]/.test(ln) || /(Exception|Traceback|失败)/.test(ln)) {
-        div.className += " log-err";
-        div.textContent = ln;
-      } else if (/^\[stderr\]/.test(ln)) {
-        div.className += " log-warn";
-        div.textContent = ln;
-      } else {
-        var m = ln.match(/^\[([a-z]+)\]\s?([\s\S]*)$/);
-        if (m) {
-          div.innerHTML = '<span class="log-tag">' + esc(m[1]) + "</span>" + esc(m[2]);
-        } else {
-          div.className += " log-dim";
-          div.textContent = ln;
-        }
-      }
-      els.activeLog.appendChild(div);
+      els.activeLog.appendChild(buildLogNode(ln));
     });
     autoScroll(els.activeLog);
   }
@@ -823,7 +836,7 @@
       // 日志
       try {
         var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId) + "/log");
-        els.tabLog.textContent = typeof log === "string" ? log : JSON.stringify(log, null, 2);
+        renderLogInto(els.tabLog, typeof log === "string" ? log : JSON.stringify(log, null, 2));
       } catch (e) {
         els.tabLog.textContent = "日志不存在：" + e.message;
       }

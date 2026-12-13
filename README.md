@@ -153,6 +153,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `done` / `failed` |
 
 设置令牌后，所有请求带 `Authorization: Bearer <token>`；前端令牌存 `localStorage`（key `dh_token`）。
+页面支持 `?token=<token>` 直达登录：前端读取后写入 `localStorage` 并从地址栏抹掉。已保存令牌时顶栏只显示「令牌」按钮，点开才出现输入框；接口返回 401 时输入框自动展开。
 
 ### 分支选择
 
