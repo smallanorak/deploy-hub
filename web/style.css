@@ -161,6 +161,10 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 .token-box { display: flex; align-items: center; gap: var(--sp-8); }
 .token-fields { display: flex; align-items: center; gap: var(--sp-8); }
+
+/* 顶栏「更多」：桌面端展开成一行（display: contents），窄屏收进 ☰ 菜单 */
+.topbar .menu-toggle { display: none; }
+.topbar-more { display: contents; }
 .token-box label { color: var(--text-muted); font-size: var(--fs-xs); }
 .token-box input {
   width: 176px;
@@ -395,6 +399,9 @@ code, pre, .mono { font-family: var(--font-mono); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 勾选框插到标题前时，标题吃掉中间空档，徽标仍然靠右 */
+.card-pick { flex: 0 0 auto; }
+.card-pick + .card-title { flex: 1 1 auto; min-width: 0; }
 .card-desc {
   margin: 0;
   color: var(--text-muted);
@@ -959,6 +966,106 @@ button.sync-tag:hover { filter: brightness(0.97); }
 }
 .preview-list li:first-child { border-top: 0; }
 .preview-subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 改了哪些文件：小 chip，最多 20 个，超出给总数 */
+.preview-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: var(--sp-8);
+  max-height: 96px;
+  overflow-y: auto;
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-chip b { font-weight: 600; font-family: var(--font-sans); }
+.file-chip--A b { color: var(--success); }
+.file-chip--M b { color: var(--running); }
+.file-chip--D b { color: var(--failed); }
+.file-chip--R b, .file-chip--C b { color: #7c3aed; }
+.file-chip--more { font-family: var(--font-sans); color: var(--text-dim); }
+.preview-meta { margin: var(--sp-8) 0 0; font-size: 11px; line-height: 1.5; }
+
+/* 历史表：按天分组的组头 */
+.day-row td {
+  padding: 6px 10px;
+  background: var(--panel-sub, #f8fafc);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.day-row .day-label { font-weight: 600; color: var(--text); margin-right: 8px; }
+.day-row .day-bad { color: var(--failed); }
+
+/* 历史行内小按钮：复制错误 / 重试 */
+.err-cell { position: relative; }
+.row-acts {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.row-act {
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.row-act:hover { border-color: #b45309; color: #8a5a00; }
+.row-retry { border-color: #f3d489; color: #8a5a00; background: #fff8e6; }
+
+.drawer-head-acts { display: flex; align-items: center; gap: var(--sp-8); }
+
+/* 卡片勾选：批量发布用，默认不抢视线 */
+.card-pick {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  cursor: pointer;
+}
+.card-pick input { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
+.card--picked { box-shadow: 0 0 0 2px var(--primary) inset; }
+
+.bulk-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  z-index: 80;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, .18);
+  font-size: var(--fs-sm);
+}
+.bulk-count { font-weight: 600; white-space: nowrap; }
+body.has-bulk { padding-bottom: 76px; }
+@media (max-width: 640px) {
+  .bulk-bar { bottom: 12px; width: calc(100vw - 24px); justify-content: space-between; border-radius: var(--r-md); }
+}
 .modal textarea.yaml-input {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -1328,6 +1435,28 @@ button.sync-tag:hover { filter: brightness(0.97); }
 @media (max-width: 640px) {
   /* 窄屏顶栏会折成多行，sticky 的固定偏移会盖住首屏，干脆让它跟随滚动 */
   .sys-banner { position: static; }
+  /* 顶栏只留品牌 + 状态 + ☰；审计/通知/令牌/身份收进菜单，避免挤成三行 */
+  .topbar .menu-toggle { display: inline-flex; }
+  .topbar-more { display: none; }
+  .topbar-more.open {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 12px;
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-8);
+    min-width: 180px;
+    padding: var(--sp-12);
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, .16);
+  }
+  .topbar-more.open .token-fields { flex-direction: column; align-items: stretch; }
+  .topbar-more.open .token-box input { width: 100%; }
+  .topbar .current-deploy { display: none; }
   .topbar {
     padding: 8px var(--sp-16);
     min-height: 52px;

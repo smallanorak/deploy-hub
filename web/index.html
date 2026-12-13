@@ -39,15 +39,19 @@
       <span class="current-deploy" id="current-deploy-wrap" hidden>
         当前发布：<code id="current-deploy-id"></code>
       </span>
-      <button type="button" id="audit-open" class="btn btn-ghost btn-small" hidden>审计</button>
-      <button type="button" id="notify-open" class="btn btn-ghost btn-small" hidden title="给已配置的通知渠道各发一条测试消息">通知自检</button>
-      <span class="user-chip" id="user-chip" hidden></span>
-      <div class="token-box" id="token-box" hidden>
-        <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
-        <div class="token-fields" id="token-fields">
-          <label for="token-input">访问令牌</label>
-          <input type="password" id="token-input" placeholder="Bearer 令牌" autocomplete="off" />
-          <button type="button" id="token-save" class="btn btn-small">保存</button>
+      <button type="button" id="menu-toggle" class="btn btn-ghost btn-small menu-toggle"
+              aria-label="更多操作" aria-expanded="false" aria-controls="topbar-more">☰</button>
+      <div class="topbar-more" id="topbar-more">
+        <button type="button" id="audit-open" class="btn btn-ghost btn-small" hidden>审计</button>
+        <button type="button" id="notify-open" class="btn btn-ghost btn-small" hidden title="给已配置的通知渠道各发一条测试消息">通知自检</button>
+        <span class="user-chip" id="user-chip" hidden></span>
+        <div class="token-box" id="token-box" hidden>
+          <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
+          <div class="token-fields" id="token-fields">
+            <label for="token-input">访问令牌</label>
+            <input type="password" id="token-input" placeholder="Bearer 令牌" autocomplete="off" />
+            <button type="button" id="token-save" class="btn btn-small">保存</button>
+          </div>
         </div>
       </div>
     </div>
@@ -193,6 +197,8 @@
       <div class="preview" id="preview-box" aria-live="polite">
         <p class="preview-sum" id="preview-sum">正在计算本次变更…</p>
         <ul class="preview-list" id="preview-list" hidden></ul>
+        <div class="preview-files" id="preview-files" hidden></div>
+        <p class="preview-meta muted" id="preview-meta"></p>
       </div>
       <label for="reason-input">发布原因</label>
       <textarea id="reason-input" rows="3" placeholder="手动触发"></textarea>
@@ -209,7 +215,11 @@
     <aside class="drawer">
       <div class="drawer-head">
         <h3 id="detail-title">发布详情</h3>
-        <button type="button" id="detail-close" class="btn btn-ghost btn-small" aria-label="关闭发布详情">关闭</button>
+        <div class="drawer-head-acts">
+          <button type="button" id="detail-copy-log" class="btn btn-ghost btn-small"
+                  title="复制日志最后 100 行，贴到群里或 Issue">复制日志尾部</button>
+          <button type="button" id="detail-close" class="btn btn-ghost btn-small" aria-label="关闭发布详情">关闭</button>
+        </div>
       </div>
       <div class="drawer-meta" id="detail-meta"></div>
       <div class="drawer-actions" id="detail-actions" hidden></div>
@@ -242,6 +252,13 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- 批量发布：勾选卡片后从底部浮出，逐个排进队列 -->
+  <div class="bulk-bar" id="bulk-bar" hidden role="region" aria-label="批量发布">
+    <span class="bulk-count" id="bulk-count">已选 0 个</span>
+    <button type="button" class="btn btn-ghost btn-small" id="bulk-clear">清空</button>
+    <button type="button" class="btn btn-primary btn-small" id="bulk-deploy">逐个发布</button>
+  </div>
 
   <!-- 版本列表 / 回滚 -->
   <div class="modal-mask" id="releases-modal" hidden>

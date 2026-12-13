@@ -18,6 +18,7 @@ from .settings import settings
 
 GIT_TIMEOUT = 25
 MAX_COMMITS = 20
+MAX_FILES = 20
 _ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "echo"}
 _SHORTSTAT_RE = re.compile(r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?")
 
@@ -86,6 +87,15 @@ def summarize(repo: Path, base: str, head: str) -> dict[str, Any]:
             inserts = int(m.group(2) or 0)
             deletes = int(m.group(3) or 0)
 
+    # 改了哪些文件：最多 20 条，够看出这次动了哪块；超出只给总数
+    file_list: list[dict[str, str]] = []
+    rc, ns_out, _ = _git(repo, ["diff", "--name-status", base, head])
+    if rc == 0 and ns_out:
+        for line in ns_out.splitlines()[:MAX_FILES]:
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                file_list.append({"status": parts[0][:1], "path": parts[-1]})
+
     return {
         "available": True,
         "from_commit": base,
@@ -97,6 +107,9 @@ def summarize(repo: Path, base: str, head: str) -> dict[str, Any]:
         "files_changed": files,
         "insertions": inserts,
         "deletions": deletes,
+        "files": file_list,
+        # 取不到清单时（比如浅克隆里没有 base）不要把「没列出来」说成「被截断」
+        "files_truncated": rc == 0 and files > len(file_list),
     }
 
 

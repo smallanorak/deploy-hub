@@ -263,6 +263,13 @@ def list_services(_: User = Depends(VIEWER)):
                 "finished_at": current["finished_at"], "mode": current.get("mode"),
             } if current else None,
             "typical_ms": typical,
+            # 健康检查参数：发布弹窗里先说清「凭什么判定成功、失败会回滚」
+            "healthcheck": {
+                "url": (svc.get("healthcheck") or {}).get("url") or "",
+                "expect_status": (svc.get("healthcheck") or {}).get("expect_status") or 200,
+                "timeout_sec": (svc.get("healthcheck") or {}).get("timeout_sec") or 60,
+                "interval_sec": (svc.get("healthcheck") or {}).get("interval_sec") or 2,
+            },
             # 最近 10 次结果（旧→新），卡片上画小方块，悬停看时间与耗时
             "recent": [
                 {"id": r["id"], "status": r["status"], "commit": r["commit"],

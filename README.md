@@ -17,7 +17,9 @@
 - **失败自动回滚 + 手动回滚**：健康检查不通过时用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤；也可以从「版本」列表把任一历史成功版本再发一遍——回滚模式跳过 checkout/build，直接把产物还原并重启，当前版本先另存为 `*.pre-rollback.*`。
 - **服务面板先说清"线上是什么"**：每张卡片显示线上当前版本（最近一次成功发布，回滚会标出来）、最近一次发布的结果与相对时间，以及本次耗时和该服务近 5 次成功发布中位数的对比（明显偏慢标红），不用点进「版本」再猜。
 - **打开就知道该不该发**：顶部概览条四个数字——服务数 / 有更新的服务数 / 24h 失败数 / 队列与并发额度，点数字直接筛到对应范围。每张卡片标题右侧标出与远端的关系：`落后 N 个提交`（可点，直接带出变更预览的发布弹窗）/ `有新提交`（浅克隆算不出条数时）/ `远端不可读` / `已最新` / `上次失败` / `发布中`。卡片底部还有最近 10 次结果的小方块，悬停看时间、耗时与 commit。
-- **发布前先说清发什么**：点「发布」后弹窗会算一次变更——「2 个提交 · 改 3 个文件 (+40/-8)」，展开是每条提交的 hash / 标题 / 作者 / 日期；与上次发布同一提交时直接提示「不会带进新代码」。取不到（没配 git、首次发布、浅克隆缺上一版）就说明原因，不挡发布。
+- **发布前先说清发什么**：点「发布」后弹窗会算一次变更——「2 个提交 · 改 3 个文件 (+40/-8)」，展开是每条提交的 hash / 标题 / 作者 / 日期；与上次发布同一提交时直接提示「不会带进新代码」。取不到（没配 git、首次发布、浅克隆缺上一版）就说明原因，不挡发布。同一块里还列出改了哪些文件（`新增 / 修改 / 删除 / 改名` 彩色 chip + 完整路径，超过 20 个只列前 20）、健康检查地址与期望码、以及该服务近 5 次成功发布的参考耗时，等的时候心里有数。
+- **历史行内就能处理**：历史表按天分组（今天 / 昨天 / MM-DD，组头带当天条数与失败数），失败行右侧直接给「重试」（同服务同分支同提交再排一次队）和「复制」（复制错误摘要）；详情抽屉右上还有「复制日志尾部」，一次复制最后 100 行贴到群里或 Issue。
+- **批量发布**：operator 勾选卡片左上角复选框，底部浮出「已选 N 个 · 清空 · 逐个发布」，按名单依次入队，单个失败不影响其它服务，结束后汇总提示；只读账号不显示复选框。
 - **队列可见可撤**：顶栏「排队 N」点开是队列明细——第几位、哪个服务、哪个分支、谁触发的、已经等了多少秒；operator 可以直接撤销排队中的任务，正在跑的仍在实时面板里取消。
 - **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色，详情抽屉看历史日志与实时面板同一套着色。日志读取只取尾部（最后 5000 行 / 2MB），几十 MB 的 Maven 日志不会把进程内存打满。实时面板支持关键字筛选（命中高亮）和「只看错误」开关，几千行里找一处异常不用肉眼扫。
 - **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`），支持按服务、状态、commit/操作人关键字筛选，另有「仅看失败」与「今天 / 近 7 天」快捷筛选（后端 `since`/`until` 闭区间，可与其它条件叠加）。历史行可 Tab 聚焦、回车进详情，Esc 关闭并把焦点归还。
@@ -25,7 +27,7 @@
 - **命令超时**：每条命令有硬超时（`build.timeout_sec`，默认 1800 秒），超时杀掉整棵进程树并让任务失败，卡死的编译不会永久占住唯一的 worker；git 操作另有 600 秒上限。
 - **服务多了能找**：服务列表顶部可按服务名 / 分组 / 描述过滤（支持 Esc 清空），右侧显示「命中 / 总数」；配置里写了 `group` 就按分组加小标题，没写保持原来的平铺，不引入空标题。
 - **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`；≤640px 时历史表自动变成「一行一张卡」，手机上不用横向拖表格。
-- **移动端可用**：同一套 H5 覆盖 Chromium / Firefox / WebKit 三内核与 280~1920px 视口；320px 起历史筛选工具栏自动换行不溢出，iOS 加到主屏带主题色与标题（`theme-color`、`apple-mobile-web-app-*`），微信内置浏览器与安卓 WebView 均已实测发布、回滚主路径；断网时提示「连不上 deploy-hub」而不是英文 `Failed to fetch`。
+- **移动端可用**：同一套 H5 覆盖 Chromium / Firefox / WebKit 三内核与 280~1920px 视口；≤640px 顶栏只留品牌、引擎状态和 ☰，审计 / 通知自检 / 身份 / 令牌收进菜单，避免挤成三行；320px 起历史筛选工具栏自动换行不溢出，iOS 加到主屏带主题色与标题（`theme-color`、`apple-mobile-web-app-*`），微信内置浏览器与安卓 WebView 均已实测发布、回滚主路径；断网时提示「连不上 deploy-hub」而不是英文 `Failed to fetch`。
 - **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 与回滚快照 `app.jar.pre-rollback.*` 按 `keep_count` 轮转；静态目录的 `*.legacy-*`、`*.pre-rollback-*`、`*.new-*` 同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
 - **多通知渠道**：`server.notify_channels` 可配多条（飞书 / 钉钉 / 企微 / Slack / 通用 JSON），逐条独立发送，单条失败不影响其它渠道、更不影响发布；支持飞书、钉钉的加签校验。旧的 `notify_webhook` 仍可用，等价于一条通用渠道。配完可用顶栏「通知自检」一键验证：逐渠道显示送达与否、HTTP 状态、耗时和失败原因（飞书/钉钉的 `code` 报错也能识别，不只是看 HTTP 200）。
 - **身份与审计**：`server.users` 配置 `viewer` / `operator` / `admin` 三档令牌；viewer 只读，operator 可发布、取消、回滚，admin 还能改服务配置、重载配置、删服务；不配 users 时退回「单 token = admin」。发布、取消、回滚、配置变更、webhook 收发全部写 `audit_log`（含操作人与来源 IP），保留 90 天且至少 2000 条。同一来源 IP 5 分钟内连续 30 次令牌错误会被锁 5 分钟（HTTP 429），挡掉令牌爆破和审计表灌水。
@@ -223,7 +225,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/meta` | 版本、引擎状态、当前发布、正在运行列表 `running`、并发上限 `max_parallel`、队列长度、是否鉴权、当前身份、磁盘余量 `disk_free_gb`、平台自检提示 `warnings` |
 | GET | `/api/me` | 当前用户与角色 |
 | GET | `/api/summary` | 一屏概览：每个服务与远端最新提交的关系（`current` / `behind` / `unknown` / `first` / `na`）、24h 失败数、队列与并发额度；远端按 3 并发查询且缓存 60 秒，读不到降级为 `unknown` 不报错 |
-| GET | `/api/services` | 服务列表（含最近一次发布、线上当前版本 `current`、耗时中位数 `typical_ms`、最近 10 次结果 `recent`、排队/进行中、webhook 是否开启） |
+| GET | `/api/services` | 服务列表（含最近一次发布、线上当前版本 `current`、耗时中位数 `typical_ms`、最近 10 次结果 `recent`、排队/进行中、webhook 是否开启、健康检查摘要 `healthcheck`） |
 | GET | `/api/services/{name}` | 单个服务完整配置（剔除 env，webhook.secret 打码） |
 | GET | `/api/services/{name}/yaml` | 编辑弹窗用 YAML 文本（env 不回显；含 webhook.secret，故限 admin） |
 | GET | `/api/services/{name}/branches?refresh=false` | 远端分支列表（60 秒缓存，失败回落到默认分支） |
@@ -235,7 +237,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | POST | `/api/hooks/{name}` | 自动发布入口（不带 Bearer，靠签名自证） |
 | GET | `/api/deploys?limit=20&offset=0&service=&status=&q=&since=&until=` | 历史记录，按时间倒序分页；`limit` 上限 200；`status` 取 `queued/running/success/failed/cancelled`；`q` 匹配 commit/触发方式/操作人/服务名；`since`、`until` 为 ISO 时间闭区间 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
-| GET | `/api/services/{name}/preview?branch=main` | 发布前变更预览：上次成功发布到远端最新提交的提交列表（最多 20 条）、改动文件数与增删行；取不到时返回 `available:false` + 中文 `reason`，不阻塞发布 |
+| GET | `/api/services/{name}/preview?branch=main` | 发布前变更预览：上次成功发布到远端最新提交的提交列表（最多 20 条）、改动文件数与增删行，另带 `files`（`[{status,path}]`，状态为 git 的 A/M/D/R/C/T，最多 20 条）与 `files_truncated`；取不到时返回 `available:false` + 中文 `reason`，不阻塞发布 |
 | GET | `/api/deploys/{id}/log?offset=N` | 日志纯文本；带 `offset`（已渲染行数）时只返增量，响应头 `X-Log-Total` / `X-Log-Offset` / `X-Log-Truncated` 便于前端对齐 |
 | GET | `/api/deploys/{id}/stream?offset=N` | SSE：`line` / `commit` / `step` / `done` / `failed`。任务已结束时整段回放日志后收尾；`offset` 为前端已回填的行数，后端只补后面的行，避免界面出现重复日志 |
 | GET | `/api/audit?limit=50&offset=0&actor=&action=` | 审计日志（仅 admin） |

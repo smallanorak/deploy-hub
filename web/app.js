@@ -69,6 +69,7 @@
     serviceFilter: "",     // 服务列表过滤词（名称 / 分组 / 描述）
     onlyBehind: false,     // 概览条「有更新」点开后只看落后远端的服务
     summary: null,         // /api/summary：每个服务 vs 远端最新提交
+    picked: {},            // 批量发布勾选的服务名 → true
     summaryTimer: null,
     previewSeq: 0,         // 变更预览请求序号，避免旧响应回填新弹窗
     warnSig: "",           // 磁盘/内存提示签名：没变就不重绘顶栏横幅
@@ -97,6 +98,12 @@
     logFilterCount: $("log-filter-count"),
     streamHint: $("stream-hint"),
     sysBanner: $("sys-banner"),
+    menuToggle: $("menu-toggle"),
+    bulkBar: $("bulk-bar"),
+    bulkCount: $("bulk-count"),
+    bulkClear: $("bulk-clear"),
+    bulkDeploy: $("bulk-deploy"),
+    topbarMore: $("topbar-more"),
     userChip: $("user-chip"),
     auditOpen: $("audit-open"),
     notifyOpen: $("notify-open"),
@@ -167,11 +174,14 @@
     previewBox: $("preview-box"),
     previewSum: $("preview-sum"),
     previewList: $("preview-list"),
+    previewFiles: $("preview-files"),
+    previewMeta: $("preview-meta"),
     reasonCancel: $("reason-cancel"),
     reasonConfirm: $("reason-confirm"),
 
     detailDrawer: $("detail-drawer"),
     detailClose: $("detail-close"),
+    detailCopyLog: $("detail-copy-log"),
     detailTitle: $("detail-title"),
     detailMeta: $("detail-meta"),
     tabSteps: $("tab-steps"),
@@ -489,7 +499,12 @@
     try {
       var list = await apiFetch("GET", "/api/services");
       state.services = list || [];
+      // 服务被删掉后，勾选名单里不该再留着它
+      Object.keys(state.picked).forEach(function (n) {
+        if (!state.services.some(function (s) { return s.name === n; })) delete state.picked[n];
+      });
       renderServices();
+      renderBulkBar();
       renderFilter();
     } catch (e) {
       els.servicesGrid.innerHTML = '<p class="empty-hint">加载失败：' + esc(e.message) + "</p>";
@@ -712,6 +727,12 @@
 
     card.innerHTML =
       '<div class="card-head">' +
+        ((canDo("operator") && svc.enabled !== false)
+          ? '<label class="card-pick" title="勾选后可批量发布">' +
+            '<input type="checkbox" class="card-pick-box" data-name="' + esc(svc.name) + '"' +
+            (state.picked[svc.name] ? " checked" : "") +
+            ' aria-label="选择 ' + esc(svc.name) + ' 用于批量发布"></label>'
+          : "") +
         '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
         '<span class="card-badges">' + syncHtml + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
       "</div>" +
@@ -730,6 +751,14 @@
 
     var deployBtn = card.querySelector(".btn-deploy");
     if (deployBtn) deployBtn.addEventListener("click", function () { openReasonModal(svc); });
+    var pickBox = card.querySelector(".card-pick-box");
+    if (pickBox) pickBox.addEventListener("change", function () {
+      if (pickBox.checked) state.picked[svc.name] = true;
+      else delete state.picked[svc.name];
+      card.classList.toggle("card--picked", pickBox.checked);
+      renderBulkBar();
+    });
+    if (state.picked[svc.name]) card.classList.add("card--picked");
     var syncBtn = card.querySelector(".sync-tag--behind");
     if (syncBtn && canDo("operator")) syncBtn.addEventListener("click", function () { openReasonModal(svc); });
     var verBtn = card.querySelector(".btn-versions");
@@ -739,6 +768,57 @@
     var editBtn = card.querySelector(".btn-edit");
     if (editBtn) editBtn.addEventListener("click", function () { openServiceEditor(svc.name); });
     return card;
+  }
+
+  // ---------- 批量发布 ----------
+  // 勾选只是收集名单，真正发布按名单逐个 POST，交给后端队列排队；
+  // 单个失败不影响其它服务，最后汇总一条结果。
+  function pickedNames() {
+    return Object.keys(state.picked).filter(function (n) {
+      return state.services.some(function (s) { return s.name === n; });
+    });
+  }
+
+  function renderBulkBar() {
+    if (!els.bulkBar) return;
+    var names = pickedNames();
+    els.bulkBar.hidden = !names.length;
+    els.bulkCount.textContent = "已选 " + names.length + " 个";
+    // 浮条会压住页面底部，留出等高的空隙，别挡住卡片按钮
+    document.body.classList.toggle("has-bulk", names.length > 0);
+  }
+
+  async function bulkDeploy() {
+    var names = pickedNames();
+    if (!names.length) return;
+    els.bulkDeploy.disabled = true;
+    els.bulkDeploy.textContent = "提交中…";
+    var ok = 0, dup = 0, bad = [], badNames = [];
+    for (var i = 0; i < names.length; i++) {
+      try {
+        await apiFetch("POST", "/api/services/" + encodeURIComponent(names[i]) + "/deploy",
+          { reason: "批量发布（共 " + names.length + " 个服务）" });
+        ok++;
+      } catch (e) {
+        if (/duplicate|已在发布|正在发布/i.test(e.message)) dup++;
+        else { bad.push(names[i] + "：" + e.message); badNames.push(names[i]); }
+      }
+    }
+    els.bulkDeploy.disabled = false;
+    els.bulkDeploy.textContent = "逐个发布";
+    var msg = "已排入队列 " + ok + " 个";
+    if (dup) msg += "，" + dup + " 个正在发布已跳过";
+    if (bad.length) msg += "，失败 " + bad.length + " 个（" + bad[0] + "）";
+    toast(msg, bad.length ? "error" : "success");
+    if (!bad.length || ok) state.picked = {};
+    // 只留没提交成功的，方便改完再点一次
+    if (badNames.length) {
+      state.picked = {};
+      badNames.forEach(function (n) { state.picked[n] = true; });
+    }
+    renderBulkBar();
+    await loadServices();
+    await loadHistory();
   }
 
   async function toggleConfig(card, name) {
@@ -767,7 +847,25 @@
     els.branchHint.textContent = "默认分支 " + def + "，可改为 develop、release/x.y 等；远端不存在会直接失败";
     els.reasonModal.hidden = false;
     els.reasonInput.focus();
+    renderPreviewMeta(svc);
     loadPreview(svc, def);
+  }
+
+  // 弹窗里的固定信息：判成功的标准（健康检查）与参考耗时，省得等的时候心里没底
+  function renderPreviewMeta(svc) {
+    if (!els.previewMeta) return;
+    var hc = svc.healthcheck || {};
+    var parts = [];
+    if (hc.url) {
+      parts.push("健康检查 " + hc.url + "（期望 " + (hc.expect_status || 200) +
+        "，超时 " + (hc.timeout_sec || 60) + "s）");
+    } else {
+      parts.push("未配置健康检查，发布后不会自动回滚");
+    }
+    if (svc.typical_ms) {
+      parts.push("参考耗时 " + fmtDuration(svc.typical_ms) + "（最近 5 次成功发布中位数）");
+    }
+    els.previewMeta.textContent = parts.join(" · ");
   }
   function closeReasonModal() {
     els.reasonModal.hidden = true;
@@ -780,6 +878,8 @@
     var seq = (state.previewSeq = (state.previewSeq || 0) + 1);
     els.previewList.hidden = true;
     els.previewList.innerHTML = "";
+    els.previewFiles.hidden = true;
+    els.previewFiles.innerHTML = "";
     els.previewSum.className = "preview-sum muted";
     els.previewSum.textContent = "正在计算本次变更…";
     var data;
@@ -823,6 +923,23 @@
         more.className = "muted";
         more.textContent = "只显示最近 20 条，完整记录看发布后的日志";
         els.previewList.appendChild(more);
+      }
+    }
+    // 改了哪些文件：状态字母沿用 git 的 A/M/D/R，路径直接给全路径，方便对着代码看
+    if (data.files && data.files.length) {
+      var FILE_LABEL = { A: "新增", M: "修改", D: "删除", R: "改名", C: "复制", T: "换类型" };
+      els.previewFiles.hidden = false;
+      data.files.forEach(function (f) {
+        var chip = document.createElement("span");
+        chip.className = "file-chip file-chip--" + esc(f.status);
+        chip.innerHTML = "<b>" + esc(FILE_LABEL[f.status] || f.status) + "</b>" + esc(f.path);
+        els.previewFiles.appendChild(chip);
+      });
+      if (data.files_truncated) {
+        var rest = document.createElement("span");
+        rest.className = "file-chip file-chip--more";
+        rest.textContent = "共 " + data.files_changed + " 个文件，只列前 20 个";
+        els.previewFiles.appendChild(rest);
       }
     }
   }
@@ -1404,7 +1521,35 @@
       return;
     }
     els.historyBody.innerHTML = "";
+
+    // 按天分组：同一天的记录放一起，组头给当天条数与成败，翻历史不用逐行看日期
+    var today = fmtDate(new Date().toISOString());
+    var yest = fmtDate(new Date(Date.now() - 86400000).toISOString());
+    var groups = {};
     list.forEach(function (d) {
+      var day = fmtDate(d.started_at || d.queued_at);
+      if (!groups[day]) groups[day] = { total: 0, ok: 0, bad: 0 };
+      groups[day].total += 1;
+      if (d.status === "success") groups[day].ok += 1;
+      if (d.status === "failed" || d.status === "cancelled") groups[day].bad += 1;
+    });
+
+    var lastDay = null;
+    list.forEach(function (d) {
+      var day = fmtDate(d.started_at || d.queued_at);
+      if (day !== lastDay) {
+        lastDay = day;
+        var g = groups[day];
+        var label = day === today ? "今天" : (day === yest ? "昨天" : day);
+        var head = document.createElement("tr");
+        head.className = "day-row";
+        head.innerHTML = '<td colspan="8">' +
+          '<span class="day-label">' + esc(label) + "</span>" +
+          '<span class="day-stat">' + g.total + " 条" +
+          (g.bad ? ' · <b class="day-bad">失败 ' + g.bad + "</b>" : "") +
+          (g.ok ? " · 成功 " + g.ok : "") + "</span></td>";
+        els.historyBody.appendChild(head);
+      }
       var tr = document.createElement("tr");
       tr.className = "history-row";
       // 触发方式说清「谁/什么触发的」：自动发布、手动、回滚
@@ -1427,7 +1572,10 @@
         '<td data-label="Commit"><code class="commit">' + esc(shortCommit(d.commit)) + "</code></td>" +
         '<td class="cell-duration" data-label="耗时" title="' + esc(fmtDuration(d.duration_ms)) + '">' +
           esc(fmtDuration(d.duration_ms)) + "</td>" +
-        '<td class="err-cell" data-label="错误" title="' + esc(d.error || "") + '">' + esc(d.error || "") + "</td>";
+        '<td class="err-cell" data-label="错误" title="' + esc(d.error || "") + '">' +
+          '<span class="err-text">' + esc(d.error || "") + "</span>" +
+          rowActions(d) +
+        "</td>";
       tr.addEventListener("click", function () { openDetail(d.id); });
       // 键盘也能进详情：tab 到行上，回车/空格触发（读屏按 role=button 播报）
       tr.tabIndex = 0;
@@ -1440,8 +1588,77 @@
           openDetail(d.id);
         }
       });
+      // 行内按钮：重试只给失败行；复制错误给所有有错误摘要的行
+      var retryBtn = tr.querySelector(".row-retry");
+      if (retryBtn) retryBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        retryDeploy(d, retryBtn);
+      });
+      var copyBtn = tr.querySelector(".row-copy");
+      if (copyBtn) copyBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        copyText(d.error || "", "错误摘要已复制");
+      });
       els.historyBody.appendChild(tr);
     });
+  }
+
+  // 历史行尾的小按钮：只在需要时出现，不占额外一列（窄屏表格是卡片式，多一列会挤）
+  function rowActions(d) {
+    var html = "";
+    if (d.error) {
+      html += '<button type="button" class="row-act row-copy" title="复制错误摘要">复制</button>';
+    }
+    if (d.status === "failed" && canDo("operator")) {
+      html += '<button type="button" class="row-act row-retry" title="同服务同分支同提交再发一次">重试</button>';
+    }
+    return html ? '<span class="row-acts">' + html + "</span>" : "";
+  }
+
+  async function retryDeploy(d, btn) {
+    var label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "提交中…";
+    try {
+      var res = await apiFetch("POST", "/api/services/" + encodeURIComponent(d.service_name) + "/deploy",
+        { reason: "重试 " + String(d.id).slice(0, 6), branch: d.branch || undefined });
+      if (res.duplicate) {
+        toast("同一提交已在队列或刚发布过，没有重复入队", "error");
+      } else {
+        toast((res.queued ? "重试已排队：" : "重试已提交：") + res.deploy_id, "success");
+        loadMeta();
+        loadServices();
+        loadHistory(true);
+        openActivePanel(res.deploy_id, d.service_name);
+      }
+    } catch (e) {
+      toast("重试失败：" + e.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  }
+
+  function copyText(text, okMsg) {
+    if (!text) return;
+    var done = function () { toast(okMsg || "已复制", "success"); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+
+  // 内网 http 页面里 navigator.clipboard 可能不可用，回退到临时 textarea
+  function fallbackCopy(text, done) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); done(); } catch (e) { toast("复制失败，请手动选中", "error"); }
+    document.body.removeChild(ta);
   }
 
   // ---------- 详情抽屉 ----------
@@ -1455,6 +1672,8 @@
   async function openDetail(deployId) {
     els.detailDrawer.hidden = false;
     state.detailReturnFocus = document.activeElement;
+    state.detailId = deployId;
+    state.detailLog = "";
     els.detailClose.focus();
     els.detailTitle.textContent = "发布详情";
     els.detailMeta.innerHTML = "加载中…";
@@ -1483,8 +1702,10 @@
       // 日志
       try {
         var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId) + "/log");
-        renderLogInto(els.tabLog, typeof log === "string" ? log : JSON.stringify(log, null, 2));
+        state.detailLog = typeof log === "string" ? log : JSON.stringify(log, null, 2);
+        renderLogInto(els.tabLog, state.detailLog);
       } catch (e) {
+        state.detailLog = "";
         els.tabLog.textContent = "日志不存在：" + e.message;
       }
     } catch (e) {
@@ -1816,6 +2037,18 @@ function findService(name) {
     els.logOnlyErrors.addEventListener("change", applyLogFilter);
 
     els.detailClose.addEventListener("click", closeDetail);
+    els.bulkClear.addEventListener("click", function () {
+      state.picked = {};
+      renderServices();
+      renderBulkBar();
+    });
+    els.bulkDeploy.addEventListener("click", bulkDeploy);
+    els.detailCopyLog.addEventListener("click", function () {
+      var lines = (state.detailLog || "").split("\n").filter(function (l) { return l.trim(); });
+      if (!lines.length) { toast("这个任务的日志还是空的", "error"); return; }
+      var tail = lines.slice(-100).join("\n");
+      copyText(tail, "已复制日志最后 " + Math.min(100, lines.length) + " 行");
+    });
     els.detailDrawer.addEventListener("click", function (e) {
       if (e.target === els.detailDrawer) closeDetail();
     });
@@ -1869,8 +2102,22 @@ function findService(name) {
         els.releasesModal.hidden = true;
         els.auditDrawer.hidden = true;
         els.notifyModal.hidden = true;
+        closeTopbarMenu();
       }
     });
+    els.menuToggle.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var open = els.topbarMore.classList.toggle("open");
+      els.menuToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    els.topbarMore.addEventListener("click", function (e) { e.stopPropagation(); });
+    document.addEventListener("click", closeTopbarMenu);
+  }
+
+  function closeTopbarMenu() {
+    if (!els.topbarMore.classList.contains("open")) return;
+    els.topbarMore.classList.remove("open");
+    els.menuToggle.setAttribute("aria-expanded", "false");
   }
 
   // ---------- 启动 ----------
