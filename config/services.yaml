@@ -32,6 +32,8 @@ server:
   #   - type: wecom
   #     url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
   #     when: all
+  # 配好后用顶栏「通知自检」或 POST /api/notify/test 逐渠道发测试消息，
+  # 不用等真发布失败才发现地址写错（飞书/钉钉地址错时 HTTP 仍是 200，自检看 code）
 
   # ---- 多用户与角色（不配则退回单 token = admin）----
   # viewer 只读；operator 可发布/取消/回滚；admin 还能改配置、删服务
