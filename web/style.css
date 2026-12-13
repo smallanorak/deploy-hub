@@ -1065,6 +1065,94 @@ body.has-bulk { padding-bottom: 76px; }
 @media (max-width: 640px) {
   .bulk-bar { bottom: 12px; width: calc(100vw - 24px); justify-content: space-between; border-radius: var(--r-md); }
 }
+
+/* 指标表：近 7 天成功率与耗时 */
+.metrics-wrap {
+  margin: var(--sp-12) 0 var(--sp-8);
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.metrics-table { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); }
+.metrics-table th,
+.metrics-table td {
+  padding: 7px 10px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.metrics-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel, #fff);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.metrics-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.metrics-table tr:last-child td { border-bottom: 0; }
+.metrics-table .rate-ok { color: var(--success); font-weight: 600; }
+.metrics-table .rate-bad { color: var(--failed); font-weight: 600; }
+.metrics-table .metrics-empty { padding: 18px 10px; text-align: center; color: var(--text-muted); }
+
+/* 命令面板 */
+.cmdk-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 16px;
+  background: rgba(15, 23, 42, .35);
+}
+.cmdk-box {
+  width: min(560px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  background: #fff;
+  border-radius: var(--r-lg, 12px);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, .28);
+}
+.cmdk-box input {
+  width: 100%;
+  height: 40px;
+  font-size: var(--fs-md);
+}
+.cmdk-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.cmdk-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.cmdk-item > span:first-child { white-space: nowrap; }
+.cmdk-item .cmdk-hint { font-size: var(--fs-xs); color: var(--text-dim); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.cmdk-item.is-active { background: var(--primary-soft); color: var(--primary-strong, #1d4ed8); }
+.cmdk-item.is-active .cmdk-hint { color: inherit; opacity: .75; }
+.cmdk-hint { margin: 8px 2px 0; font-size: var(--fs-xs); }
+.card-flash { animation: card-flash 1.6s ease-out; }
+@keyframes card-flash {
+  0% { box-shadow: 0 0 0 3px rgba(37, 99, 235, .45); }
+  100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+}
+@media (max-width: 640px) {
+  .cmdk-mask { padding-top: 8vh; }
+  .cmdk-item { padding: 10px; }
+}
 .modal textarea.yaml-input {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);

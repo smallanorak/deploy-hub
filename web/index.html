@@ -72,6 +72,9 @@
       <button type="button" class="ov-item ov-item--fail" id="ov-fail" title="近 24 小时失败的发布，点此看明细">
         <span class="ov-num" id="ov-fail-num">0</span><span class="ov-label">24h 失败</span>
       </button>
+      <button type="button" class="ov-item" id="ov-rate" title="近 7 天成功率，点开看各服务的 P50 / P95 耗时">
+        <span class="ov-num" id="ov-rate-num">—</span><span class="ov-label">7 日成功率</span>
+      </button>
       <button type="button" class="ov-item" id="ov-queue" title="队列与并发额度">
         <span class="ov-num" id="ov-queue-num">0/0</span><span class="ov-label">队列 / 额度</span>
       </button>
@@ -134,7 +137,7 @@
     </section>
 
     <!-- 历史记录 -->
-    <section class="section">
+    <section class="section" id="history-section">
       <div class="section-head">
         <div class="section-title">
           <h2>发布历史</h2>
@@ -297,6 +300,36 @@
         <span class="modal-spacer"></span>
         <button type="button" id="notify-close" class="btn btn-ghost">关闭</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 指标：近 7 天成功率与耗时，点概览条「7 日成功率」打开 -->
+  <div class="modal-mask" id="metrics-modal" hidden>
+    <div class="modal modal-wide">
+      <h3 id="metrics-title">近 7 天发布指标</h3>
+      <p class="modal-sub" id="metrics-sum">加载中…</p>
+      <div class="metrics-wrap">
+        <table class="metrics-table">
+          <thead>
+            <tr><th>服务</th><th>发布</th><th>失败</th><th>成功率</th><th>P50</th><th>P95</th></tr>
+          </thead>
+          <tbody id="metrics-body"></tbody>
+        </table>
+      </div>
+      <p class="modal-hint">只统计已结束的任务；P95 用窗口内耗时近似，样本少时波动大。</p>
+      <div class="modal-actions">
+        <button type="button" id="metrics-close" class="btn btn-ghost">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 命令面板：Ctrl/⌘+K 唤起 -->
+  <div class="cmdk-mask" id="cmdk" hidden>
+    <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="命令面板">
+      <input type="text" id="cmdk-input" class="text-input" autocomplete="off" spellcheck="false"
+             placeholder="搜服务，或输入：发布 / 历史 / 审计 / 指标 / 刷新" aria-label="命令或服务名" />
+      <ul class="cmdk-list" id="cmdk-list" role="listbox"></ul>
+      <p class="cmdk-hint muted">↑↓ 选择 · Enter 执行 · Esc 关闭</p>
     </div>
   </div>
 

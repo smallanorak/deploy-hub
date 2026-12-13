@@ -70,6 +70,9 @@
     onlyBehind: false,     // 概览条「有更新」点开后只看落后远端的服务
     summary: null,         // /api/summary：每个服务 vs 远端最新提交
     picked: {},            // 批量发布勾选的服务名 → true
+    metrics: null,          // /api/metrics：近 7 天成功率与 P50/P95
+    cmdItems: [],           // 命令面板当前候选
+    cmdIndex: 0,
     summaryTimer: null,
     previewSeq: 0,         // 变更预览请求序号，避免旧响应回填新弹窗
     warnSig: "",           // 磁盘/内存提示签名：没变就不重绘顶栏横幅
@@ -99,6 +102,15 @@
     streamHint: $("stream-hint"),
     sysBanner: $("sys-banner"),
     menuToggle: $("menu-toggle"),
+    ovRate: $("ov-rate"),
+    ovRateNum: $("ov-rate-num"),
+    metricsModal: $("metrics-modal"),
+    metricsSum: $("metrics-sum"),
+    metricsBody: $("metrics-body"),
+    metricsClose: $("metrics-close"),
+    cmdk: $("cmdk"),
+    cmdkInput: $("cmdk-input"),
+    cmdkList: $("cmdk-list"),
     bulkBar: $("bulk-bar"),
     bulkCount: $("bulk-count"),
     bulkClear: $("bulk-clear"),
@@ -526,6 +538,166 @@
     }
   }
 
+  // ---------- 近 7 天指标 ----------
+  async function loadMetrics() {
+    try {
+      var m = await apiFetch("GET", "/api/metrics?days=7");
+      state.metrics = m;
+      if (els.ovRateNum) {
+        els.ovRateNum.textContent = m.success_rate == null ? "—" : m.success_rate + "%";
+      }
+      if (els.ovRate) {
+        els.ovRate.classList.toggle("is-hot",
+          m.success_rate != null && m.success_rate < 90);
+      }
+    } catch (e) {
+      if (els.ovRateNum) els.ovRateNum.textContent = "—";
+    }
+  }
+
+  function openMetrics() {
+    var m = state.metrics;
+    els.metricsModal.hidden = false;
+    if (!m) {
+      els.metricsSum.textContent = "指标还没加载出来，稍等再点一次";
+      els.metricsBody.innerHTML = '<tr><td colspan="6" class="metrics-empty">暂无数据</td></tr>';
+      return;
+    }
+    els.metricsSum.textContent = "范围：近 " + m.days + " 天 · 共 " + m.total + " 次发布，失败 " +
+      m.failed + " 次" + (m.success_rate == null ? "" : " · 整体成功率 " + m.success_rate + "%") +
+      (m.p50_ms ? " · P50 " + fmtDuration(m.p50_ms) + " / P95 " + fmtDuration(m.p95_ms) : "");
+    var names = Object.keys(m.services || {}).sort(function (a, b) {
+      return m.services[b].total - m.services[a].total;
+    });
+    if (!names.length) {
+      els.metricsBody.innerHTML = '<tr><td colspan="6" class="metrics-empty">这段时间还没有跑完的发布</td></tr>';
+      return;
+    }
+    els.metricsBody.innerHTML = names.map(function (n) {
+      var s = m.services[n];
+      var rate = s.success_rate == null ? "—" : s.success_rate + "%";
+      var cls = s.success_rate == null ? "" : (s.success_rate < 90 ? "rate-bad" : "rate-ok");
+      return "<tr><td>" + esc(n) + "</td>" +
+        '<td class="num">' + s.total + "</td>" +
+        '<td class="num">' + (s.failed ? '<span class="rate-bad">' + s.failed + "</span>" : "0") + "</td>" +
+        '<td class="num ' + cls + '">' + rate + "</td>" +
+        '<td class="num">' + (s.p50_ms ? esc(fmtDuration(s.p50_ms)) : "—") + "</td>" +
+        '<td class="num">' + (s.p95_ms ? esc(fmtDuration(s.p95_ms)) : "—") + "</td></tr>";
+    }).join("");
+  }
+
+  function closeMetrics() { els.metricsModal.hidden = true; }
+
+  // ---------- 命令面板 ----------
+  function buildCommands() {
+    var items = [];
+    state.services.forEach(function (svc) {
+      items.push({
+        label: "跳转 · " + svc.name,
+        hint: svc.description || "定位到服务卡片",
+        run: function () { jumpToService(svc.name); }
+      });
+      if (canDo("operator")) {
+        items.push({
+          label: "发布 · " + svc.name,
+          hint: "打开发布弹窗，确认分支与变更",
+          run: function () { openReasonModal(svc); }
+        });
+      }
+    });
+    items.push({
+      label: "刷新服务与历史", hint: "重新拉一次列表、概览与历史",
+      run: function () { loadMeta(); loadServices(); loadHistory(); loadSummary(); loadMetrics(); toast("已刷新", "success"); }
+    });
+    items.push({
+      label: state.onlyBehind ? "取消「只看有更新」" : "只看有更新",
+      hint: "筛选与远端不一致的服务",
+      run: function () { state.onlyBehind = !state.onlyBehind; renderServices(); }
+    });
+    items.push({
+      label: "打开发布指标", hint: "近 7 天成功率与 P50/P95",
+      run: openMetrics
+    });
+    items.push({
+      label: "打开发布历史", hint: "跳到历史表并聚焦搜索框",
+      run: function () {
+        var sec = document.getElementById("history-section");
+        if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (els.historyQ) els.historyQ.focus();
+      }
+    });
+    if (canDo("admin")) {
+      items.push({
+        label: "打开审计日志", hint: "谁在什么时候发了什么",
+        run: function () { els.auditOpen.click(); }
+      });
+    }
+    return items;
+  }
+
+  function jumpToService(name) {
+    var card = document.querySelector('#services-grid .card[data-svc="' + name + '"]');
+    if (!card) { toast("当前筛选下看不到 " + name, "error"); return; }
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    card.classList.remove("card-flash");
+    void card.offsetWidth;  // 重启动画
+    card.classList.add("card-flash");
+  }
+
+  function renderCmdk(q) {
+    var query = (q || "").trim().toLowerCase();
+    var all = buildCommands();
+    var items = query ? all.filter(function (it) {
+      return (it.label + " " + (it.hint || "")).toLowerCase().indexOf(query) >= 0;
+    }) : all;
+    state.cmdItems = items;
+    if (state.cmdIndex >= items.length) state.cmdIndex = 0;
+    els.cmdkList.innerHTML = "";
+    if (!items.length) {
+      els.cmdkList.innerHTML = '<li class="cmdk-item"><span>没有匹配的命令</span></li>';
+      return;
+    }
+    items.forEach(function (it, i) {
+      var li = document.createElement("li");
+      li.className = "cmdk-item" + (i === state.cmdIndex ? " is-active" : "");
+      li.setAttribute("role", "option");
+      li.innerHTML = "<span>" + esc(it.label) + '</span><span class="cmdk-hint">' +
+        esc(it.hint || "") + "</span>";
+      li.addEventListener("mouseenter", function () { state.cmdIndex = i; highlightCmdk(); });
+      li.addEventListener("click", function () { runCmdk(i); });
+      els.cmdkList.appendChild(li);
+    });
+    highlightCmdk();
+  }
+
+  function highlightCmdk() {
+    var nodes = els.cmdkList.querySelectorAll(".cmdk-item");
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.toggle("is-active", i === state.cmdIndex);
+    }
+    var active = nodes[state.cmdIndex];
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
+  }
+
+  function openCmdk() {
+    els.cmdk.hidden = false;
+    els.cmdkInput.value = "";
+    state.cmdIndex = 0;
+    renderCmdk("");
+    els.cmdkInput.focus();
+  }
+
+  function closeCmdk() { els.cmdk.hidden = true; }
+
+  function runCmdk(idx) {
+    var items = state.cmdItems || [];
+    var it = items[idx == null ? state.cmdIndex : idx];
+    if (!it) return;
+    closeCmdk();
+    // 等面板收起再执行，避免弹窗和遮罩抢焦点
+    setTimeout(function () { it.run(); }, 30);
+  }
+
   function renderOverview() {
     if (!els.overview || !state.summary) return;
     var c = state.summary.counts || {};
@@ -621,6 +793,7 @@
   function buildServiceCard(svc) {
     var card = document.createElement("div");
     card.className = "card" + (svc.enabled === false ? " disabled" : "");
+    card.dataset.svc = svc.name;
 
     var last = svc.last_deploy;
     // 本次耗时和同服务近 5 次中位数比：明显偏慢时标出来，不用自己去翻历史
@@ -1935,6 +2108,47 @@ function findService(name) {
     });
     els.ovQueue.addEventListener("click", function () { loadMeta(); });
     els.ovRefresh.addEventListener("click", function () { loadSummary(); });
+    els.ovRate.addEventListener("click", function () {
+      openMetrics();
+      if (!state.metrics) loadMetrics().then(function () { if (!els.metricsModal.hidden) openMetrics(); });
+    });
+    els.metricsClose.addEventListener("click", closeMetrics);
+    els.metricsModal.addEventListener("click", function (e) {
+      if (e.target === els.metricsModal) closeMetrics();
+    });
+
+    // 命令面板：Ctrl/⌘+K 唤起，↑↓ 选择，Enter 执行
+    document.addEventListener("keydown", function (e) {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        if (els.cmdk.hidden) openCmdk(); else closeCmdk();
+      }
+    });
+    els.cmdkInput.addEventListener("input", function () {
+      state.cmdIndex = 0;
+      renderCmdk(els.cmdkInput.value);
+    });
+    els.cmdkInput.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { e.preventDefault(); closeCmdk(); return; }
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!state.cmdItems.length) return;
+        state.cmdIndex = (state.cmdIndex + 1) % state.cmdItems.length;
+        highlightCmdk();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!state.cmdItems.length) return;
+        state.cmdIndex = (state.cmdIndex - 1 + state.cmdItems.length) % state.cmdItems.length;
+        highlightCmdk();
+        return;
+      }
+      if (e.key === "Enter") { e.preventDefault(); runCmdk(); }
+    });
+    els.cmdk.addEventListener("click", function (e) {
+      if (e.target === els.cmdk) closeCmdk();
+    });
 
     // 服务过滤：150ms 去抖，输入时只重绘卡片，不重新拉接口
     var svcTimer = null;
@@ -2106,6 +2320,8 @@ function findService(name) {
         els.auditDrawer.hidden = true;
         els.notifyModal.hidden = true;
         closeTopbarMenu();
+        closeCmdk();
+        closeMetrics();
       }
     });
     els.menuToggle.addEventListener("click", function (e) {
@@ -2152,6 +2368,8 @@ function findService(name) {
     // 同步状态要问远端，60 秒一轮足够；后端还有一层 60 秒缓存，不会打爆代码平台
     loadSummary();
     setInterval(function () { loadSummary(); }, 60000);
+    // 指标变动慢，进页面拉一次即可，不用轮询
+    loadMetrics();
   }
 
   init();

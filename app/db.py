@@ -363,6 +363,66 @@ def success_deploys(service_name: str, limit: int = 20) -> list[dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+# ---------------- 指标 ----------------
+
+def _percentile(values: list[int], pct: float) -> int:
+    """最近秩法取分位数，样本少时也能给出一个稳定值。"""
+    if not values:
+        return 0
+    data = sorted(values)
+    idx = int(round((len(data) - 1) * pct))
+    return int(data[max(0, min(idx, len(data) - 1))])
+
+
+def metrics_since(since_iso: str) -> dict[str, Any]:
+    """窗口内已结束发布（成功/失败）的成绩：次数、成功率、P50/P95 耗时。
+
+    只统计跑完的任务——排队中和正在跑的没有 duration，算进去会把耗时拉低。
+    """
+    with _lock, _conn() as c:
+        rows = c.execute(
+            "SELECT service_name, status, duration_ms FROM deploys"
+            " WHERE status IN ('success','failed')"
+            " AND datetime(COALESCE(started_at, queued_at)) >= datetime(?)",
+            (since_iso,),
+        ).fetchall()
+
+    buckets: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        b = buckets.setdefault(r["service_name"], {"success": 0, "failed": 0, "durations": []})
+        b[r["status"]] += 1
+        if r["status"] == "success" and r["duration_ms"]:
+            b["durations"].append(int(r["duration_ms"]))
+
+    services: dict[str, dict[str, Any]] = {}
+    total_success = total_failed = 0
+    all_durations: list[int] = []
+    for name, b in buckets.items():
+        done = b["success"] + b["failed"]
+        total_success += b["success"]
+        total_failed += b["failed"]
+        all_durations.extend(b["durations"])
+        services[name] = {
+            "total": done,
+            "success": b["success"],
+            "failed": b["failed"],
+            "success_rate": round(b["success"] * 100.0 / done, 1) if done else None,
+            "p50_ms": _percentile(b["durations"], 0.5),
+            "p95_ms": _percentile(b["durations"], 0.95),
+        }
+
+    done = total_success + total_failed
+    return {
+        "total": done,
+        "success": total_success,
+        "failed": total_failed,
+        "success_rate": round(total_success * 100.0 / done, 1) if done else None,
+        "p50_ms": _percentile(all_durations, 0.5),
+        "p95_ms": _percentile(all_durations, 0.95),
+        "services": services,
+    }
+
+
 # ---------------- 审计 ----------------
 
 def add_audit(actor: str, action: str, target: str = "", detail: str = "",

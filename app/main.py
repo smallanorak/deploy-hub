@@ -337,6 +337,20 @@ def summary(_: User = Depends(VIEWER)):
             "generated_at": db.now_iso(), "ttl_sec": SYNC_TTL_SEC}
 
 
+@app.get("/api/metrics")
+def metrics(days: int = 7, _: User = Depends(VIEWER)):
+    """近 N 天的发布成绩：整体与按服务的成功率、P50/P95 耗时。
+
+    只看已结束的任务；指标是排障参考，不参与任何发布判定。
+    """
+    days = max(1, min(int(days or 7), 90))
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    data = db.metrics_since(since)
+    data["days"] = days
+    data["since"] = since
+    return data
+
+
 @app.get("/api/services/{name}")
 def service_detail(name: str, _: User = Depends(VIEWER)):
     svc = settings.get_service(name)
