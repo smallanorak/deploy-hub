@@ -188,11 +188,13 @@ def add_step(deploy_id: str, name: str, status: str,
 
 def list_deploys(limit: int = 50, service: str | None = None,
                  offset: int = 0, status: str | None = None,
-                 q: str | None = None) -> list[dict[str, Any]]:
+                 q: str | None = None, since: str | None = None,
+                 until: str | None = None) -> list[dict[str, Any]]:
     """按开始时间倒序分页。offset 供前端「加载更多」增量追加。
 
     status 过滤成功/失败/进行中；q 按 commit 前缀、触发方式、操作人模糊匹配，
-    排查「某个提交有没有发出去」时不必翻几十页。
+    排查「某个提交有没有发出去」时不必翻几十页。since/until 是 ISO 时间字符串，
+    闭区间，用来做「今天 / 近 7 天」这类时间范围筛选。
     """
     limit = max(1, min(int(limit or 50), 200))
     offset = max(0, int(offset or 0))
@@ -206,9 +208,15 @@ def list_deploys(limit: int = 50, service: str | None = None,
         args.append(status)
     if q:
         like = f"%{str(q).strip()}%"
-        where.append("(commit LIKE ? OR trigger LIKE ? OR trigger_actor LIKE ?"
+        where.append('("commit" LIKE ? OR trigger LIKE ? OR trigger_actor LIKE ?'
                      " OR service_name LIKE ?)")
         args.extend([like, like, like, like])
+    if since:
+        where.append("COALESCE(started_at, queued_at) >= ?")
+        args.append(str(since))
+    if until:
+        where.append("COALESCE(started_at, queued_at) <= ?")
+        args.append(str(until))
     sql = "SELECT * FROM deploys"
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -263,6 +271,32 @@ def recent_deploy_by_commit(service_name: str, commit: str) -> dict[str, Any] | 
             (service_name, commit),
         ).fetchone()
         return dict(row) if row else None
+
+
+def current_release(service_name: str) -> dict[str, Any] | None:
+    """线上当前跑着的那一版：最近一次成功发布（含回滚）。
+
+    失败的发布不会改变线上版本，所以不参与判断。
+    """
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT * FROM deploys WHERE service_name=? AND status='success'"
+            " ORDER BY COALESCE(finished_at, started_at) DESC LIMIT 1",
+            (service_name,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def recent_durations(service_name: str, limit: int = 5) -> list[int]:
+    """最近 N 次成功发布的耗时，用于给"这次算不算慢"一个参照。"""
+    with _lock, _conn() as c:
+        rows = c.execute(
+            "SELECT duration_ms FROM deploys WHERE service_name=? AND status='success'"
+            " AND duration_ms IS NOT NULL"
+            " ORDER BY COALESCE(finished_at, started_at) DESC LIMIT ?",
+            (service_name, max(1, int(limit))),
+        ).fetchall()
+        return [int(r["duration_ms"]) for r in rows if r["duration_ms"]]
 
 
 def active_deploy_for(service_name: str) -> dict[str, Any] | None:

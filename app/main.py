@@ -113,6 +113,8 @@ def meta(request: Request):
         "current_deploy_id": runner.current_id,
         "queue_len": runner.queue_len,
         "queue_max": runner.queue_max,
+        # 队列明细（最多 20 条）：前端"排队中 N"面板据此展示谁在前面、等了多久
+        "queue": runner.snapshot()[:20],
         "services_count": len(settings.services),
         # 只要配了 users 或 DEPLOY_HUB_TOKEN 任一，前端就需要露出令牌输入
         "auth_enabled": auth.auth_required(),
@@ -133,6 +135,9 @@ def list_services(_: User = Depends(VIEWER)):
     for svc in settings.services:
         last = db.last_deploy(svc["name"])
         active = db.active_deploy_for(svc["name"])
+        current = db.current_release(svc["name"])
+        durations = sorted(db.recent_durations(svc["name"], 5))
+        typical = durations[len(durations) // 2] if durations else None
         out.append({
             "name": svc["name"],
             "description": svc.get("description", ""),
@@ -153,8 +158,14 @@ def list_services(_: User = Depends(VIEWER)):
             "last_deploy": {
                 "id": last["id"], "status": last["status"],
                 "finished_at": last["finished_at"], "commit": last["commit"],
-                "mode": last.get("mode"),
+                "mode": last.get("mode"), "duration_ms": last.get("duration_ms"),
             } if last else None,
+            # 线上当前版本 + 同服务最近 5 次成功发布的耗时中位数
+            "current": {
+                "id": current["id"], "commit": current["commit"],
+                "finished_at": current["finished_at"], "mode": current.get("mode"),
+            } if current else None,
+            "typical_ms": typical,
         })
     return out
 
@@ -466,9 +477,10 @@ async def hook(name: str, request: Request):
 @app.get("/api/deploys")
 def deploys(limit: int = 50, service: str | None = None, offset: int = 0,
             status: str | None = None, q: str | None = None,
+            since: str | None = None, until: str | None = None,
             _: User = Depends(VIEWER)):
     return db.list_deploys(limit=limit, service=service, offset=offset,
-                           status=status, q=q)
+                           status=status, q=q, since=since, until=until)
 
 
 @app.get("/api/deploys/{deploy_id}")
