@@ -169,6 +169,10 @@
       <label for="branch-input">分支</label>
       <input type="text" id="branch-input" class="text-input" placeholder="main" autocomplete="off" spellcheck="false" />
       <p class="modal-hint" id="branch-hint"></p>
+      <div class="preview" id="preview-box" aria-live="polite">
+        <p class="preview-sum" id="preview-sum">正在计算本次变更…</p>
+        <ul class="preview-list" id="preview-list" hidden></ul>
+      </div>
       <label for="reason-input">发布原因</label>
       <textarea id="reason-input" rows="3" placeholder="手动触发"></textarea>
       <p class="modal-hint" id="reason-error" hidden></p>

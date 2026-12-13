@@ -67,6 +67,7 @@
     historyHasMore: false,
     historyRange: "",      // "" | "today" | "week"，对应工具栏两个时间 chip
     serviceFilter: "",     // 服务列表过滤词（名称 / 分组 / 描述）
+    previewSeq: 0,         // 变更预览请求序号，避免旧响应回填新弹窗
     historyLoading: false
   };
 
@@ -147,6 +148,9 @@
     reasonError: $("reason-error"),
     branchInput: $("branch-input"),
     branchHint: $("branch-hint"),
+    previewBox: $("preview-box"),
+    previewSum: $("preview-sum"),
+    previewList: $("preview-list"),
     reasonCancel: $("reason-cancel"),
     reasonConfirm: $("reason-confirm"),
 
@@ -657,10 +661,64 @@
     els.branchHint.textContent = "默认分支 " + def + "，可改为 develop、release/x.y 等；远端不存在会直接失败";
     els.reasonModal.hidden = false;
     els.reasonInput.focus();
+    loadPreview(svc, def);
   }
   function closeReasonModal() {
     els.reasonModal.hidden = true;
     state.pendingService = null;
+    state.previewSeq = (state.previewSeq || 0) + 1;  // 关掉后晚到的响应不再回填
+  }
+
+  // 发布前变更预览：说清「这次要发什么」，失败就说明原因，绝不挡发布
+  async function loadPreview(svc, branch) {
+    var seq = (state.previewSeq = (state.previewSeq || 0) + 1);
+    els.previewList.hidden = true;
+    els.previewList.innerHTML = "";
+    els.previewSum.className = "preview-sum muted";
+    els.previewSum.textContent = "正在计算本次变更…";
+    var data;
+    try {
+      data = await apiFetch("GET", "/api/services/" + encodeURIComponent(svc.name) +
+        "/preview?branch=" + encodeURIComponent(branch));
+    } catch (e) {
+      if (seq !== state.previewSeq) return;
+      els.previewSum.textContent = "变更预览不可用：" + e.message;
+      return;
+    }
+    if (seq !== state.previewSeq) return;
+
+    if (data && data.branch && data.branch !== branch) return;
+    if (!data || data.available === false) {
+      els.previewSum.textContent = "变更预览不可用：" + ((data && data.reason) || "未知原因");
+      return;
+    }
+    if (data.changed === false) {
+      els.previewSum.textContent = "远端与上次发布同一提交（" + shortCommit(data.to_commit) +
+        "），这次不会带进新代码";
+      return;
+    }
+    var stat = data.files_changed
+      ? "改 " + data.files_changed + " 个文件 (+" + data.insertions + "/-" + data.deletions + ")"
+      : "改动统计不可用";
+    els.previewSum.className = "preview-sum";
+    els.previewSum.textContent = "本次变更：" + data.commit_count +
+      (data.commit_count >= 20 ? "+ " : " ") + "个提交 · " + stat;
+    if (data.commits && data.commits.length) {
+      els.previewList.hidden = false;
+      data.commits.forEach(function (c) {
+        var li = document.createElement("li");
+        li.innerHTML = '<code class="commit">' + esc(c.hash) + "</code> " +
+          '<span class="preview-subj">' + esc(c.subject) + "</span>" +
+          ' <span class="muted">· ' + esc(c.author) + " · " + esc(c.date) + "</span>";
+        els.previewList.appendChild(li);
+      });
+      if (data.truncated) {
+        var more = document.createElement("li");
+        more.className = "muted";
+        more.textContent = "只显示最近 20 条，完整记录看发布后的日志";
+        els.previewList.appendChild(more);
+      }
+    }
   }
 
   function showReasonError(msg) {
@@ -1519,6 +1577,17 @@ function findService(name) {
 
     els.reasonCancel.addEventListener("click", closeReasonModal);
     els.reasonConfirm.addEventListener("click", confirmDeploy);
+
+    // 改分支后重新算预览（去抖 300ms，避免每敲一个字母就发请求）
+    var previewTimer = null;
+    els.branchInput.addEventListener("input", function () {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(function () {
+        var svc = state.pendingService;
+        var branch = (els.branchInput.value || "").trim() || (svc && svc.branch) || "main";
+        if (svc) loadPreview(svc, branch);
+      }, 300);
+    });
     els.reasonModal.addEventListener("click", function (e) {
       if (e.target === els.reasonModal) closeReasonModal();
     });

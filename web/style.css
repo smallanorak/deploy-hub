@@ -804,6 +804,39 @@ code, pre, .mono { font-family: var(--font-mono); }
   padding: 8px 10px;
 }
 .modal-wide { width: 720px; }
+
+/* 发布前变更预览：一个浅底块，成功时点出条数，不可用时不抢眼 */
+.preview {
+  margin: 0 0 var(--sp-12);
+  padding: var(--sp-8) var(--sp-12);
+  background: var(--bg-subtle, #f8fafc);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.preview-sum {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text);
+  font-weight: 550;
+}
+.preview-sum.muted { color: var(--text-muted); font-weight: 400; }
+.preview-list {
+  margin: var(--sp-8) 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 168px;
+  overflow-y: auto;
+  font-size: var(--fs-xs);
+}
+.preview-list li {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 3px 0;
+  border-top: 1px dashed var(--border);
+}
+.preview-list li:first-child { border-top: 0; }
+.preview-subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal textarea.yaml-input {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);

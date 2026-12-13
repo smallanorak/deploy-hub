@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, db, events, notify, service_store, webhook
+from . import auth, db, events, notify, preview, service_store, webhook
 from .auth import User, client_ip, require, resolve
 from .runner import QueueFullError, runner
 from .settings import BASE_DIR, settings
@@ -308,6 +308,20 @@ def queue(_: User = Depends(VIEWER)):
         } if runner.current_id else None,
         "items": runner.snapshot(),
     }
+
+
+@app.get("/api/services/{name}/preview")
+def service_preview(name: str, branch: str | None = None, _: User = Depends(VIEWER)):
+    """发布前变更预览：上次成功发布到远端最新提交之间的提交与改动统计。"""
+    svc = settings.get_service(name)
+    if not svc:
+        raise HTTPException(404, "服务不存在")
+    b = (branch or "").strip() or (svc.get("git") or {}).get("branch") or "main"
+    if not _BRANCH_RE.match(b):
+        raise HTTPException(422, "分支名不合法")
+    out = preview.compute(svc, b)
+    out["branch"] = b
+    return out
 
 
 @app.post("/api/services/{name}/deploy", status_code=202)

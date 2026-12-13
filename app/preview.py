@@ -1,0 +1,136 @@
+"""发布前变更预览：在弹窗里先说清「这次要发什么」，而不是等构建完翻日志。
+
+数据来源是发布机的本地仓库缓存（`workspace/<service>`），所以：
+1. 远端最新提交用 `git ls-remote` 单独问，不依赖本地是否已经 fetch 过；
+2. 本地浅克隆里没有上一版提交时，按 base 单独抓一次（`fetch --depth=1 origin <sha>`）；
+3. 任何一步失败都返回 `available: False` + 中文原因，绝不阻塞发布。
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from . import db
+from .settings import settings
+
+GIT_TIMEOUT = 25
+MAX_COMMITS = 20
+_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "echo"}
+_SHORTSTAT_RE = re.compile(r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?")
+
+
+def _git(repo: Path | None, args: list[str], timeout: float = GIT_TIMEOUT) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run(["git", *args], cwd=str(repo) if repo else None,
+                           capture_output=True, text=True, timeout=timeout, env=_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 124, "", str(exc)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def remote_head(url: str, branch: str) -> tuple[str | None, str]:
+    """问远端该分支的最新提交，返回 (sha, 错误说明)。"""
+    rc, out, err = _git(None, ["ls-remote", "--heads", url, f"refs/heads/{branch}"])
+    if rc != 0:
+        return None, f"读不到远端分支（{err.splitlines()[-1] if err else '网络或认证失败'}）"
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].endswith(f"refs/heads/{branch}"):
+            return parts[0], ""
+    return None, f"远端没有 {branch} 分支"
+
+
+def _has_commit(repo: Path, sha: str) -> bool:
+    rc, _, _ = _git(repo, ["cat-file", "-e", f"{sha}^{{commit}}"])
+    return rc == 0
+
+
+def _ensure_base(repo: Path, base: str, branch: str) -> bool:
+    """浅克隆里没有上一版提交时补抓一次，够了就返回 True。"""
+    if _has_commit(repo, base):
+        return True
+    for args in (["fetch", "--depth=1", "origin", base],
+                 ["fetch", "--deepen=100", "origin", branch]):
+        _git(repo, args, timeout=45)
+        if _has_commit(repo, base):
+            return True
+    return False
+
+
+def summarize(repo: Path, base: str, head: str) -> dict[str, Any]:
+    """对比两个提交，纯 git 逻辑，便于单测。"""
+    commits: list[dict[str, str]] = []
+    rc, out, err = _git(repo, ["log", f"--max-count={MAX_COMMITS}",
+                               "--date=short", "--pretty=format:%h%x09%s%x09%an%x09%ad",
+                               f"{base}..{head}"])
+    if rc != 0:
+        return {"available": False, "reason": "对比提交失败：" + (err.splitlines()[-1] if err else "未知错误")}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 4:
+            continue
+        commits.append({"hash": parts[0], "subject": parts[1], "author": parts[2], "date": parts[3]})
+
+    rc, count_out, _ = _git(repo, ["rev-list", "--count", f"{base}..{head}"])
+    total = int(count_out) if rc == 0 and count_out.isdigit() else len(commits)
+
+    rc, stat_out, _ = _git(repo, ["diff", "--shortstat", base, head])
+    files = inserts = deletes = 0
+    if rc == 0 and stat_out:
+        m = _SHORTSTAT_RE.search(stat_out)
+        if m:
+            files = int(m.group(1))
+            inserts = int(m.group(2) or 0)
+            deletes = int(m.group(3) or 0)
+
+    return {
+        "available": True,
+        "from_commit": base,
+        "to_commit": head,
+        "changed": base != head,
+        "commit_count": total,
+        "truncated": total > MAX_COMMITS,
+        "commits": commits,
+        "files_changed": files,
+        "insertions": inserts,
+        "deletions": deletes,
+    }
+
+
+def compute(service: dict[str, Any], branch: str) -> dict[str, Any]:
+    """接口层入口：永远返回一个可渲染的 dict，失败也带中文 reason。"""
+    git_cfg = service.get("git") or {}
+    url = (git_cfg.get("url") or "").strip()
+    if not url:
+        return {"available": False, "reason": "该服务没有配置 git，发布前预览不适用"}
+
+    head, why = remote_head(url, branch)
+    if not head:
+        return {"available": False, "reason": why}
+
+    base = db.last_success_commit(service["name"], "")
+    if not base:
+        return {"available": False, "reason": "还没有成功发布记录，首次发布只能整体拉取",
+                "to_commit": head}
+    if base == head:
+        return {"available": True, "from_commit": base, "to_commit": head, "changed": False,
+                "commit_count": 0, "truncated": False, "commits": [],
+                "files_changed": 0, "insertions": 0, "deletions": 0}
+
+    repo = settings.workspace_dir / service["name"]
+    if not repo.exists():
+        return {"available": False, "reason": "发布机上还没有这个仓库（首次发布），无法预览",
+                "to_commit": head}
+    if not _ensure_base(repo, base, branch):
+        return {"available": False,
+                "reason": f"本地仓库缺少上一版提交 {base[:8]}（浅克隆），暂时无法对比",
+                "to_commit": head}
+    if not _has_commit(repo, head):
+        _git(repo, ["fetch", "--depth=1", "origin", branch], timeout=45)
+
+    out = summarize(repo, base, head)
+    out["to_commit"] = head
+    return out
