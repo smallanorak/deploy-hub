@@ -82,6 +82,52 @@ DEPLOY_HUB_PORT=9900
 
 `config/services.local.yaml` 用于覆盖/补充真实服务（git 已 ignore），不要把密钥写进 `services.yaml`。
 
+### 2.1 v0.2 新增配置（可选，不填保持单令牌模式）
+
+```yaml
+server:
+  public_base_url: https://你的域名/hub   # 通知里拼详情链接，不填则用请求 Host 推断
+  queue_max: 20                            # 发布队列上限，满了返回 429/503
+  audit_keep_days: 90                      # 审计保留天数
+  audit_keep_min: 2000                     # 审计保底条数
+
+  # 多用户与角色：list 写法（推荐）或 dict 写法都可以
+  users:
+    - name: admin
+      token: <长随机串>
+      role: admin        # admin 全部权限
+    - name: ops
+      token: <长随机串>
+      role: operator     # 可发布、取消、回滚
+    - name: guest
+      token: <长随机串>
+      role: viewer       # 只读
+
+  # 通知渠道（when 控制哪些事件推，别用 YAML 的 on:，会被解析成布尔值）
+  notify_channels:
+    - type: feishu
+      url: https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+      secret: xxx
+      when: [fail, rollback]
+```
+
+`DEPLOY_HUB_TOKEN` 仍保留，角色等同 admin，作为应急入口；配了 `users` 后每个人用自己的令牌登录，页面上会显示「名字 · 角色」。
+
+单个服务的自动发布（webhook）写在服务段里：
+
+```yaml
+services:
+  - name: faq-platform
+    webhook:
+      enabled: true
+      provider: github        # github / gitee / gitlab / generic
+      secret: <与仓库侧一致的密钥>
+      branch: main
+      watch_paths: ["backend/**", "pom.xml"]
+```
+
+配好后在仓库侧填 `http://你的域名/hub/api/hooks/<服务名>`，GitHub 用 Secret 填 `secret`，Gitee/GitLab/generic 用 `X-Deploy-Token` 头。改动完成后 `POST /api/reload` 使配置生效（admin 权限）。
+
 ## 3. 数据库（托管 MySQL）
 
 为每个 jar 服务各建独立库（密码含特殊字符时 shell 里用单引号包裹，避免 `!` 历史展开）：
@@ -166,11 +212,13 @@ sudo chown -R "$USER:$USER" /var/www/xiushenji
 
 ## 7. 真实发布验证
 
-1. 浏览器打开平台域名，输入令牌登录。
+1. 浏览器打开平台域名 `http://域名/hub/`，输入令牌登录（配了 `users` 就用个人令牌）。
 2. 先对静态站点点「发布」：观察 SSE 日志 checkout → build(skip) → deploy(同步) → healthcheck → cleanup。
 3. 再对 jar 服务点「发布」：等待 Maven 构建（首次较慢）、拷包、systemctl restart、健康检查通过。
-4. 重复发布 2~3 次，确认 `releases/<服务>/` 只保留 `keep_count` 份，旧目录被清理。
-5. 历史记录页可回看每次发布的步骤时间线与全量日志。
+4. 连续点两个不同服务的「发布」，确认第二个进入队列（顶栏出现「队列 N」「排队中」），且串行执行、互不打断。
+5. 服务卡片点「版本」，选一个历史版本「回滚」：应在数秒内完成（跳过 checkout/build），日志里只有 preflight → deploy → healthcheck → cleanup 四段。
+6. 配了 webhook 的服务，往仓库推一次代码，确认自动发布被触发（历史里触发人显示 `webhook:github`）。
+7. 顶栏「审计」能看到发布、回滚、改配置的记录；重复发布 2~3 次确认 `releases/<服务>/` 只保留 `keep_count` 份。
 
 ## 8. 故障排查
 
@@ -178,7 +226,11 @@ sudo chown -R "$USER:$USER" /var/www/xiushenji
 |---|---|
 | 页面打开空白/401 | 令牌未带或过期；前端 localStorage 清 `dh_token` 重输 |
 | 日志不滚动 | nginx 未关 `proxy_buffering`；检查 443 块是否继承 |
-| 发布 409 | 已有任务在跑，等结束或取消 |
+| 发布返回 202 但不动 | 看顶栏队列，前面有任务在执行；队列满会返回 429 |
+| 发布 409 | 服务被禁用；或分支不在允许范围 |
+| 回滚按钮不出现 | 该服务历史版本没有产物记录（artifact 为空，多为旧版本记录），重新发布一次即可 |
+| webhook 没触发 | 依次看：服务是否 `enabled`、`allow_ips`、secret 是否一致、分支与 `watch_paths` 是否匹配；返回体里 error 会写明原因 |
+| webhook 401 | 签名/令牌不匹配；generic 用 `X-Deploy-Token`，GitHub 用 `X-Hub-Signature-256` |
 | systemctl restart 失败 | 平台进程是否有 sudo 免密；必要时给 deploy-hub 服务加 sudoers 白名单 |
 | Maven 构建慢/失败 | 服务器内存、JDK17、仓库网络；可在 .env 配 Maven 镜像 |
 | 健康检查超时 | 先 curl 本机端口确认服务真起来了；放宽 expect_status |
