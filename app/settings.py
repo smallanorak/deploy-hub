@@ -83,7 +83,24 @@ class Settings:
         鉴权依赖持有，改这些仍需重启进程，这里不做「假热更」。
         """
         self.raw = self._load_yaml()
+        self._refresh_runtime()
         return self.services
+
+    def _refresh_runtime(self) -> None:
+        """重读后刷新"改完就能生效"的字段。
+
+        host/port/token 由 uvicorn 与鉴权依赖在启动时持有，改它们仍需重启；
+        队列上限、日志/审计保留策略、对外地址属于纯运行期参数，允许热更新。
+        """
+        server = self.raw.get("server", {}) or {}
+        self.queue_max = int(os.environ.get(
+            "DEPLOY_HUB_QUEUE_MAX", server.get("queue_max", self.queue_max)))
+        self.log_keep_days = int(server.get("log_keep_days", self.log_keep_days))
+        self.log_keep_min = int(server.get("log_keep_min", self.log_keep_min))
+        self.audit_keep_days = int(server.get("audit_keep_days", self.audit_keep_days))
+        self.audit_keep_min = int(server.get("audit_keep_min", self.audit_keep_min))
+        self.public_base_url = str(
+            server.get("public_base_url") or self.public_base_url).rstrip("/")
 
     def get_service(self, name: str) -> dict[str, Any] | None:
         for svc in self.services:

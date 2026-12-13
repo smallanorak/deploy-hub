@@ -29,10 +29,6 @@ class QueueFullError(Exception):
     pass
 
 
-class DuplicateError(Exception):
-    """同一服务同一 commit 已在队列或正在执行。"""
-
-
 # 出网不稳时让 git 自己断：连续 30 秒低于 1KB/s 即中止，避免挂几分钟
 GIT_NET_OPTS = "-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30"
 
@@ -98,6 +94,10 @@ class Runner:
                 await self._execute(item)
             except Exception as exc:  # worker 不能死：出问题时落库并继续消费
                 db.finish_deploy(item["deploy_id"], "failed", None, 0, f"内部错误：{exc}")
+                # 兜底复位：_execute 前半段（建日志文件、置 running）抛错时不会走到它的 finally，
+                # 不清理会让引擎永远显示"忙"，后续任务全部堵在队列里。
+                self._cancels.pop(item["deploy_id"], None)
+                self._current_id = None
 
     def _identity(self, service: dict, branch: str, commit: str) -> str:
         return f"{service['name']}|{branch}|{commit}"
@@ -261,9 +261,26 @@ class Runner:
                 status = "cancelled"
                 error = error or "已被手动取消"
             db.finish_deploy(deploy_id, status, commit, duration, error)
-            # 通知放在收尾前发：日志已落盘，推送失败也只影响这一行提示
+            # 先推终止事件、腾出 worker，再去发通知：httpx 是同步调用，几个渠道都超时的话
+            # 最多能拖十几秒，不能让排队的任务陪着等。通知结果只追加到日志里。
+            await events.publish(deploy_id, "done" if status == "success" else "failed",
+                                 {"status": status, "commit": commit, "error": error})
+            closed = True
+            logf.close()
+            self._cancels.pop(deploy_id, None)
+            self._current_id = None
+
+            log_file = db.log_path(deploy_id)
+
+            def append_log(line: str) -> None:
+                try:
+                    with log_file.open("a", encoding="utf-8") as fh:
+                        fh.write(line.rstrip() + "\n")
+                except OSError:
+                    pass
+
             try:
-                notify.send_all({
+                await asyncio.to_thread(notify.send_all, {
                     "event": "deployed",
                     "service": service["name"],
                     "deploy_id": deploy_id,
@@ -274,15 +291,9 @@ class Runner:
                     "error": error,
                     "actor": item.get("actor") or "",
                     "mode": mode,
-                }, log)
+                }, append_log)
             except Exception as exc:  # 通知模块自身出问题也不能影响发布结论
-                log(f"[notify] 通知异常，已忽略: {exc}")
-            closed = True
-            logf.close()
-            self._cancels.pop(deploy_id, None)
-            self._current_id = None
-            await events.publish(deploy_id, "done" if status == "success" else "failed",
-                                 {"status": status, "commit": commit, "error": error})
+                append_log(f"[notify] 通知异常，已忽略: {exc}")
 
     async def _run_deploy(self, deploy_id: str, service: dict, ctx, log, exec_sync,
                           cancel: threading.Event) -> Optional[str]:

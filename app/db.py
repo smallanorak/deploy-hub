@@ -27,8 +27,12 @@ _EXTRA_COLS = {
 
 
 def _conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(_db_path, check_same_thread=False)
+    conn = sqlite3.connect(_db_path, check_same_thread=False, timeout=10)
     conn.row_factory = sqlite3.Row
+    # WAL：发布线程写日志/步骤的同时接口在查列表，读写不互相阻塞；
+    # busy_timeout 兜住极短的重叠写，避免偶发 "database is locked"
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 

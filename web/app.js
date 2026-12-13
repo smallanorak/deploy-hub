@@ -59,6 +59,7 @@
     releasesService: null, // 版本列表弹窗当前服务名
     busy: false,
     tokenWarned: false,
+    metaError: false,       // 轮询失败只提示一次，恢复后自动复位
     historyLimit: 20,      // 历史表分页：首屏 20 条，点「加载更多」每次 +20
     historyHasMore: false,
     historyLoading: false
@@ -287,6 +288,7 @@
   async function loadMeta() {
     try {
       var meta = await apiFetch("GET", "/api/meta");
+      state.metaError = false;
       state.meta = meta;
       els.version.textContent = "v" + (meta.version || "");
       var running = meta.engine_status === "running";
@@ -345,7 +347,11 @@
       }
     } catch (e) {
       els.engineText.textContent = "无法连接";
-      toast(e.message, "error");
+      // 5 秒一轮的轮询，断网时不能每轮都弹一次提示：只报第一次，恢复后重置
+      if (!state.metaError) {
+        state.metaError = true;
+        toast(e.message, "error");
+      }
     }
   }
 
