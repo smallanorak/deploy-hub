@@ -27,11 +27,15 @@ def prune_legacy_dirs(web_root: Path, keep: int, log: Callable[[str], None]) -> 
     """
     if not web_root.parent.exists():
         return 0
-    pattern = f"{web_root.name}.legacy-*"
-    try:
-        legacy = [p for p in web_root.parent.glob(pattern) if p.is_dir()]
-    except OSError as exc:  # pragma: no cover
-        log(f"[cleanup] 列出 {pattern} 失败，跳过: {exc}")
+    # legacy-*：实体目录改软链时留的；pre-rollback-*：手动回滚时留的
+    patterns = [f"{web_root.name}.legacy-*", f"{web_root.name}.pre-rollback-*"]
+    legacy: list[Path] = []
+    for pattern in patterns:
+        try:
+            legacy.extend(p for p in web_root.parent.glob(pattern) if p.is_dir())
+        except OSError as exc:  # pragma: no cover
+            log(f"[cleanup] 列出 {pattern} 失败，跳过: {exc}")
+    if not legacy:
         return 0
     legacy.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     removed = 0
@@ -53,11 +57,13 @@ def _rmtree(path: Path, log: Callable[[str], None]) -> None:
 def prune_bak_files(install_dir: Path, keep: int, log: Callable[[str], None]) -> int:
     """清理 install_dir 里的历史包备份，保留最近 keep 份。
 
-    覆盖三种命名：平台自己写的 app.jar.bak.<epoch>，以及历史手工流程留下的
-    app.jar.bak-<时间戳> / app.jar.prev，否则老文件永远不会被轮转掉。
+    覆盖四种命名：平台自己写的 app.jar.bak.<epoch>，手动回滚前另存的
+    app.jar.pre-rollback.<epoch>，以及历史手工流程留下的 app.jar.bak-<时间戳> /
+    app.jar.prev，否则老文件永远不会被轮转掉。
     """
     candidates: dict[Path, float] = {}
-    for pattern in ("app.jar.bak.*", "app.jar.bak-*", "app.jar.prev"):
+    for pattern in ("app.jar.bak.*", "app.jar.bak-*", "app.jar.prev",
+                    "app.jar.pre-rollback.*"):
         try:
             for p in install_dir.glob(pattern):
                 if p.is_file():

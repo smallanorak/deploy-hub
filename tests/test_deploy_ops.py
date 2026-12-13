@@ -59,6 +59,24 @@ class BakRotationTest(unittest.TestCase):
             self.assertEqual([p.name for p in d.iterdir() if p.name != "app.jar"],
                              ["app.jar.prev"])
 
+    def test_rollback_snapshot_is_rotated(self):
+        """手动回滚另存的 app.jar.pre-rollback.<epoch> 也要参与轮转，否则只增不减。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            now = time.time()
+            files = ["app.jar.pre-rollback.100", "app.jar.pre-rollback.200",
+                     "app.jar.pre-rollback.300"]
+            for i, name in enumerate(files):
+                p = d / name
+                p.write_text(name)
+                os.utime(p, (now - (3 - i) * 60, now - (3 - i) * 60))
+
+            removed = cleanup.prune_bak_files(d, 1, lambda _: None)
+
+            self.assertEqual(removed, 2)
+            self.assertEqual([p.name for p in d.iterdir()],
+                             ["app.jar.pre-rollback.300"])
+
 
 class AtomicCopyTest(unittest.TestCase):
     def test_replaces_content_and_leaves_no_temp(self):
@@ -181,6 +199,26 @@ class LegacyDirTest(unittest.TestCase):
             web = Path(tmp) / "web"
             web.mkdir()
             self.assertEqual(cleanup.prune_legacy_dirs(web, 3, lambda _: None), 0)
+
+    def test_rollback_snapshot_dirs_are_rotated_too(self):
+        """symlink 回滚留下的 <web_root>.pre-rollback-<ts> 与 legacy-* 一起轮转。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            web = parent / "tcm-web"
+            web.mkdir()
+            now = time.time()
+            names = ["tcm-web.legacy-20261211", "tcm-web.pre-rollback-20261212101010",
+                     "tcm-web.pre-rollback-20261212120000"]
+            for i, name in enumerate(names):
+                d = parent / name
+                d.mkdir()
+                os.utime(d, (now - (3 - i) * 60, now - (3 - i) * 60))
+
+            removed = cleanup.prune_legacy_dirs(web, 1, lambda _: None)
+
+            left = sorted(p.name for p in parent.iterdir() if p.name != "tcm-web")
+            self.assertEqual(removed, 2)
+            self.assertEqual(left, ["tcm-web.pre-rollback-20261212120000"])
 
 
 class NotifyPolicyTest(unittest.TestCase):
