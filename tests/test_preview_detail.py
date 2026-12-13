@@ -33,6 +33,7 @@ class PreviewDetailCase(unittest.TestCase):
         cls.base = _git(cls.repo, "rev-parse", "HEAD")
         (cls.repo / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
         (cls.repo / "b.txt").write_text("new\n", encoding="utf-8")
+        (cls.repo / "说明.txt").write_text("中文路径\n", encoding="utf-8")
         _git(cls.repo, "add", ".")
         _git(cls.repo, "commit", "-q", "-m", "second")
         cls.head = _git(cls.repo, "rev-parse", "HEAD")
@@ -43,7 +44,9 @@ class PreviewDetailCase(unittest.TestCase):
         files = {f["path"]: f["status"] for f in out["files"]}
         self.assertEqual(files.get("a.txt"), "M")
         self.assertEqual(files.get("b.txt"), "A")
-        self.assertEqual(out["files_changed"], 2)
+        # 中文路径要原样返回，不能被 git 转成八进制转义
+        self.assertEqual(files.get("说明.txt"), "A")
+        self.assertEqual(out["files_changed"], 3)
 
     def test_same_commit_no_diff(self):
         out = preview.summarize(self.repo, self.head, self.head)

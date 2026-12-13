@@ -88,8 +88,9 @@ def summarize(repo: Path, base: str, head: str) -> dict[str, Any]:
             deletes = int(m.group(3) or 0)
 
     # 改了哪些文件：最多 20 条，够看出这次动了哪块；超出只给总数
+    # core.quotepath=false：中文路径不要变成 "\346\226\207..."，界面上要能直接读
     file_list: list[dict[str, str]] = []
-    rc, ns_out, _ = _git(repo, ["diff", "--name-status", base, head])
+    rc, ns_out, _ = _git(repo, ["-c", "core.quotepath=false", "diff", "--name-status", base, head])
     if rc == 0 and ns_out:
         for line in ns_out.splitlines()[:MAX_FILES]:
             parts = line.split("\t")
