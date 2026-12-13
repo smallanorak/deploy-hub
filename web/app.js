@@ -80,6 +80,11 @@
     queueChip: $("queue-chip"),
     userChip: $("user-chip"),
     auditOpen: $("audit-open"),
+    notifyOpen: $("notify-open"),
+    notifyModal: $("notify-modal"),
+    notifyList: $("notify-list"),
+    notifySend: $("notify-send"),
+    notifyClose: $("notify-close"),
     tokenBox: $("token-box"),
     tokenFields: $("token-fields"),
     tokenToggle: $("token-toggle"),
@@ -316,6 +321,7 @@
         els.userChip.hidden = true;
       }
       els.auditOpen.hidden = !canDo("admin");
+      els.notifyOpen.hidden = !canDo("admin");
       els.tokenBox.hidden = !meta.auth_enabled;
       if (meta.auth_enabled) {
         var saved = getToken();
@@ -1058,6 +1064,42 @@ function findService(name) {
     }
   }
 
+  // ---------- 通知自检 ----------
+  function renderNotifyResult(r) {
+    var cls = r.ok ? "ok" : "fail";
+    var status = r.status ? "HTTP " + r.status : "未连上";
+    return '<div class="release-row notify-row ' + cls + '">' +
+      '<span class="release-main"><b>' + esc(r.type) + "</b>" +
+        '<span class="muted"> · ' + esc(r.url) + "</span></span>" +
+      '<span class="notify-status">' + (r.ok ? "✓ 已送达" : "✗ 失败") +
+        ' <span class="muted">' + esc(status) + " · " + esc(r.ms + "ms") + "</span></span>" +
+      (r.detail ? '<div class="notify-detail muted">' + esc(r.detail) + "</div>" : "") +
+    "</div>";
+  }
+
+  async function sendNotifyTest() {
+    els.notifyList.innerHTML = '<p class="empty-hint">发送中…</p>';
+    try {
+      var res = await apiFetch("POST", "/api/notify/test", {});
+      var rows = (res && res.results) || [];
+      if (!rows.length) {
+        els.notifyList.innerHTML = '<p class="empty-hint">还没有配置通知渠道：在服务端 YAML 的 server.notify_channels 里加一条</p>';
+        return;
+      }
+      els.notifyList.innerHTML = rows.map(renderNotifyResult).join("") +
+        '<p class="modal-hint">' + res.ok + "/" + res.total + " 条送达</p>";
+      toast((res.ok === res.total ? "通知渠道全部正常" : "有渠道失败，见列表"), res.ok !== res.total);
+    } catch (e) {
+      els.notifyList.innerHTML = '<p class="empty-hint">自检失败：' + esc(e.message) + "</p>";
+      toast("通知自检失败：" + e.message, true);
+    }
+  }
+
+  async function openNotify() {
+    els.notifyModal.hidden = false;
+    await sendNotifyTest();
+  }
+
   function renderSteps(container, steps) {
     var byName = {};
     steps.forEach(function (s) { byName[s.name] = s; });
@@ -1138,6 +1180,12 @@ function findService(name) {
     });
 
     els.auditOpen.addEventListener("click", openAudit);
+    els.notifyOpen.addEventListener("click", openNotify);
+    els.notifySend.addEventListener("click", sendNotifyTest);
+    els.notifyClose.addEventListener("click", function () { els.notifyModal.hidden = true; });
+    els.notifyModal.addEventListener("click", function (e) {
+      if (e.target === els.notifyModal) els.notifyModal.hidden = true;
+    });
     els.auditClose.addEventListener("click", function () { els.auditDrawer.hidden = true; });
     els.auditDrawer.addEventListener("click", function (e) {
       if (e.target === els.auditDrawer) els.auditDrawer.hidden = true;
@@ -1160,6 +1208,7 @@ function findService(name) {
         els.detailDrawer.hidden = true;
         els.releasesModal.hidden = true;
         els.auditDrawer.hidden = true;
+        els.notifyModal.hidden = true;
       }
     });
   }

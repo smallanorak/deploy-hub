@@ -92,6 +92,8 @@ def should_send(status: str) -> bool:
 # ---------------- 消息体 ----------------
 
 def _title(payload: dict[str, Any]) -> str:
+    if payload.get("test"):
+        return "🔔 通知渠道自检"
     status = payload.get("status") or ""
     icon = {"success": "✅", "failed": "❌", "cancelled": "⚪️"}.get(status, "ℹ️")
     return f"{icon} {payload.get('service') or '?'} 发布{ {'success': '成功', 'failed': '失败', 'cancelled': '已取消'}.get(status, status) }"
@@ -111,6 +113,8 @@ def _lines(payload: dict[str, Any]) -> list[str]:
         rows.append(f"操作人：{payload['actor']}")
     if payload.get("error"):
         rows.append(f"错误：{str(payload['error'])[:300]}")
+    if payload.get("note"):
+        rows.append(f"说明：{payload['note']}")
     base = public_base_url()
     if base:
         rows.append(f"详情：{base}/?deploy={payload.get('deploy_id') or ''}")
@@ -212,3 +216,60 @@ def send_all(payload: dict[str, Any], log: Optional[Callable[[str], None]] = Non
         if _post(channel, payload, log):
             ok_count += 1
     return ok_count
+
+
+# ---------------- 自检 ----------------
+
+def _mask(url: str) -> str:
+    """地址里常带 hook token / key，回显时只留头尾，避免整串凭据出现在页面和日志里。"""
+    if len(url) <= 48:
+        return url
+    head, tail = url[:36], url[-6:]
+    return f"{head}…{tail}"
+
+
+def list_channels() -> list[dict[str, Any]]:
+    return [{"type": c["type"], "url": _mask(c["url"]), "on": c["on"],
+             "signed": bool(c.get("secret"))} for c in channels()]
+
+
+def probe(only: Optional[list[str]] = None,
+          payload: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    """给每条渠道发一条测试消息，逐渠道返回结果；不重试、不抛异常。
+
+    平台类机器人（飞书/钉钉/企微）出错时 HTTP 仍是 200，要看响应体里的 code，所以这里解析 JSON。
+    """
+    sample = payload or {
+        "service": "deploy-hub", "status": "success", "branch": "main",
+        "commit": "0000000", "duration_ms": 0, "mode": "deploy",
+        "actor": "notify-test", "deploy_id": "", "test": True,
+        "note": "这是一条测试通知，收到即代表该渠道配置正确",
+    }
+    out: list[dict[str, Any]] = []
+    for channel in channels():
+        if only and channel["type"] not in only:
+            continue
+        url, body = build_body(channel, sample)
+        started = time.time()
+        item: dict[str, Any] = {"type": channel["type"], "url": _mask(channel["url"]),
+                                "ok": False, "status": None, "ms": 0, "detail": ""}
+        try:
+            resp = httpx.post(url, json=body, timeout=_TIMEOUT)
+            item["status"] = resp.status_code
+            item["ok"] = 200 <= resp.status_code < 300
+            if not item["ok"]:
+                item["detail"] = (resp.text or "")[:200]
+            else:
+                try:
+                    data = resp.json()
+                    code = data.get("code", data.get("errcode", data.get("status_code")))
+                    if code not in (None, 0):
+                        item["ok"] = False
+                        item["detail"] = str(data)[:200]
+                except Exception:
+                    pass
+        except Exception as exc:
+            item["detail"] = f"{type(exc).__name__}: {exc}"[:200]
+        item["ms"] = int((time.time() - started) * 1000)
+        out.append(item)
+    return out

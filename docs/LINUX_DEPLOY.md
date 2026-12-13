@@ -113,6 +113,14 @@ server:
 
 `DEPLOY_HUB_TOKEN` 仍保留，角色等同 admin，作为应急入口；配了 `users` 后每个人用自己的令牌登录，页面上会显示「名字 · 角色」。
 
+配好 `notify_channels` 后，别等第一次发布失败才知道地址写错：用 admin 令牌登录，点顶栏「通知自检」，它会逐个渠道发一条测试消息，列出是否送达、HTTP 码、耗时和失败原因（飞书/钉钉地址写错时 HTTP 仍是 200，只有响应体 `code` 非 0，自检会把这种情况判为失败）。命令行等价写法：
+
+```bash
+curl -X POST http://127.0.0.1:9900/api/notify/test \
+  -H "Authorization: Bearer <admin 令牌>"
+# 只看某一类渠道：?only=feishu,wecom
+```
+
 单个服务的自动发布（webhook）写在服务段里：
 
 ```yaml
@@ -219,6 +227,7 @@ sudo chown -R "$USER:$USER" /var/www/xiushenji
 5. 服务卡片点「版本」，选一个历史版本「回滚」：应在数秒内完成（跳过 checkout/build），日志里只有 preflight → deploy → healthcheck → cleanup 四段。
 6. 配了 webhook 的服务，往仓库推一次代码，确认自动发布被触发（历史里触发人显示 `webhook:github`）。
 7. 顶栏「审计」能看到发布、回滚、改配置的记录；重复发布 2~3 次确认 `releases/<服务>/` 只保留 `keep_count` 份。
+8. 配了通知渠道的话，点顶栏「通知自检」，确认目标群里真的收到了测试消息（收到即渠道可用）。
 
 ## 8. 故障排查
 

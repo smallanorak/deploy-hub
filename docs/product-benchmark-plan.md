@@ -356,17 +356,38 @@ P0 五项已按第 6 节实施并在本地全链路验证（见 	ests/test_webho
 
 | 项 | 落地位置 | 验证方式 |
 |---|---|---|
-| P0-2 发布队列 | unner.py 单 worker + 内存队列；POST /deploy 返 202；GET /api/queue | 冒烟里连续两次发布，第二次 position 正确 |
+| P0-2 发布队列 | 
+unner.py 单 worker + 内存队列；POST /deploy 返 202；GET /api/queue | 冒烟里连续两次发布，第二次 position 正确 |
 | P0-1 webhook | webhook.py + POST /api/hooks/{name} | 21 条单测；本地 generic 通道真实入队、同 commit 回 duplicate、错 token 401 |
-| P0-5 身份与审计 | uth.py + udit_log + GET /api/audit | 三档令牌实测：viewer 发布 403、operator 改配置 403、无令牌 401 |
+| P0-5 身份与审计 | auth.py + audit_log + GET /api/audit | 三档令牌实测：viewer 发布 403、operator 改配置 403、无令牌 401 |
 | P0-3 手动回滚 | POST /api/services/{name}/rollback + deployers.rollback_to_release | static 真实回滚成功（mode=rollback、parent_id 指向目标）；jar/static/docker 三形态单测 |
-| P0-4 通知渠道 | 
-otify.py 多渠道路由 | 本地 generic 接收端收到报文，含详情链接 |
+| P0-4 通知渠道 | notify.py 多渠道路由 | 本地 generic 接收端收到报文，含详情链接 |
 
 实施中修掉的两个坑：
 
 1. commit 原本只在发布结束才落库，导致 webhook 去重查不到排队/进行中的记录——改为入队即写 commit。
-2. YAML 1.1 会把 on: 解析成布尔键 	rue，通知渠道的 on 策略读不到——
-otify.py 同时认 on/True/when，文档统一写 when。
+2. YAML 1.1 会把 on: 解析成布尔键 True，通知渠道的 on 策略读不到——notify.py 同时认 on/True/when，文档统一写 when。
 
 尚未落地（P1/P2）：飞书/钉钉/企微真实群机器人未接（无地址），docker 回滚只能 retag 现有镜像（镜像被清理时会明确报错）。
+
+## 16. 收尾补齐（2026-12-13，第二轮）
+
+P0 上线后暴露的三个尾巴，逐个处理：
+
+| 事项 | 方案 | 结果 |
+|---|---|---|
+| 线上仍是单令牌等于 admin | 生成三个随机令牌写进 `services.local.yaml` 的 `server.users`：`ops`（operator）、`guest`（viewer），`DEPLOY_HUB_TOKEN` 继续兜底 admin | 三档权限线上实测：viewer 发布 403、operator 改配置 403、admin 正常；页面顶栏显示「名字 · 角色」 |
+| 通知渠道没有真实地址可验 | 新增 `GET /api/notify`（渠道清单，地址打码）与 `POST /api/notify/test`（逐渠道发测试消息），前端顶栏加「通知自检」 | 飞书/钉钉地址写错时 HTTP 仍 200、只有响应体 `code` 非 0，自检按 `code` 判失败并回显原文；网络异常/5xx/超时同样逐条标注 |
+| GitHub 推送长期不通 | 本机直连与 7890 代理均失败，服务器侧也超时；Gitee 始终可用 | 结论：网络问题不是代码问题，本地累积提交由 Gitee 承载；需要一次能访问 GitHub 的网络环境手动 push |
+
+自检接口返回结构：
+
+```json
+{"results":[{"type":"feishu","url":"https://open.feishu.cn/open-apis…f3a9c1",
+  "ok":false,"status":200,"ms":318,"detail":"{'code': 19021, 'msg': 'sign match fail'}"}],
+ "ok":0,"total":1}
+```
+
+新增测试 `tests/test_notify.py`（16 条）：渠道合并（新旧字段、单条 dict、缺 url 跳过、未知类型回落 generic）、飞书/钉钉签名拼装、`when` 策略、地址打码、自检的 200-但-code-非0、5xx、网络异常、按类型过滤。
+
+判读：通知自检是「配完立刻能验证」的关键一环，否则通知渠道只有在真发布失败时才暴露问题，等于没有。

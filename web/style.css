@@ -995,3 +995,9 @@ code, pre, .mono { font-family: var(--font-mono); }
   * { transition: none !important; animation: none !important; }
   .card:hover { transform: none; }
 }
+/* 通知自检结果 */
+.notify-row { flex-wrap: wrap; }
+.notify-row.ok .notify-status { color: var(--ok, #15803d); }
+.notify-row.fail .notify-status { color: var(--danger, #b91c1c); }
+.notify-status { font-size: 13px; flex-shrink: 0; }
+.notify-detail { flex-basis: 100%; font-size: 12px; word-break: break-all; }

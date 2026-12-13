@@ -26,6 +26,7 @@
         当前发布：<code id="current-deploy-id"></code>
       </span>
       <button type="button" id="audit-open" class="btn btn-ghost btn-small" hidden>审计</button>
+      <button type="button" id="notify-open" class="btn btn-ghost btn-small" hidden title="给已配置的通知渠道各发一条测试消息">通知自检</button>
       <span class="user-chip" id="user-chip" hidden></span>
       <div class="token-box" id="token-box" hidden>
         <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
@@ -204,6 +205,20 @@
         <div id="audit-list" class="audit-list"></div>
       </div>
     </aside>
+  </div>
+
+  <!-- 通知自检 -->
+  <div class="modal-mask" id="notify-modal" hidden>
+    <div class="modal modal-wide">
+      <h3>通知渠道自检</h3>
+      <p class="modal-sub">给已配置的每个渠道各发一条测试消息，看谁能收到、谁配错了</p>
+      <div class="releases-list" id="notify-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="notify-send" class="btn btn-primary">重新发送</button>
+        <span class="modal-spacer"></span>
+        <button type="button" id="notify-close" class="btn btn-ghost">关闭</button>
+      </div>
+    </div>
   </div>
 
   <script src="./app.js"></script>

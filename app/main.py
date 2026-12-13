@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, events, service_store, webhook
+from . import db, events, notify, service_store, webhook
 from .auth import User, client_ip, require, resolve
 from .runner import QueueFullError, runner
 from .settings import BASE_DIR, settings
@@ -453,6 +453,25 @@ async def deploy_stream(deploy_id: str, _: User = Depends(VIEWER)):
 def audit(limit: int = 50, offset: int = 0, actor: str | None = None,
           action: str | None = None, _: User = Depends(ADMIN)):
     return db.list_audit(limit=limit, offset=offset, actor=actor, action=action)
+
+
+@app.get("/api/notify")
+def notify_channels(_: User = Depends(VIEWER)):
+    """当前配了哪些通知渠道（地址打码），没配就返回空列表。"""
+    return {"channels": notify.list_channels(), "default_mode": notify.notify_mode()}
+
+
+@app.post("/api/notify/test")
+def notify_test(request: Request, only: str | None = None,
+                user: User = Depends(ADMIN)):
+    """给已配渠道各发一条测试消息，返回逐条结果，便于配完地址后立刻自检。"""
+    targets = [t.strip() for t in (only or "").split(",") if t.strip()]
+    results = notify.probe(only=targets)
+    if not results:
+        raise HTTPException(status_code=404, detail="没有已配置的通知渠道")
+    _audit(request, user, "notify.test",
+           detail=",".join(f"{r['type']}:{'ok' if r['ok'] else 'fail'}" for r in results))
+    return {"results": results, "ok": sum(1 for r in results if r["ok"]), "total": len(results)}
 
 
 # 单页前端（web 目录由前端工程提供，未就绪时跳过挂载，不影响 API）

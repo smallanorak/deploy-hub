@@ -19,7 +19,7 @@
 - **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`）。
 - **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`。
 - **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 按 `keep_count` 轮转；symlink 切换留下的 `*.legacy-*` 实体目录同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
-- **多通知渠道**：`server.notify_channels` 可配多条（飞书 / 钉钉 / 企微 / Slack / 通用 JSON），逐条独立发送，单条失败不影响其它渠道、更不影响发布；支持飞书、钉钉的加签校验。旧的 `notify_webhook` 仍可用，等价于一条通用渠道。
+- **多通知渠道**：`server.notify_channels` 可配多条（飞书 / 钉钉 / 企微 / Slack / 通用 JSON），逐条独立发送，单条失败不影响其它渠道、更不影响发布；支持飞书、钉钉的加签校验。旧的 `notify_webhook` 仍可用，等价于一条通用渠道。配完可用顶栏「通知自检」一键验证：逐渠道显示送达与否、HTTP 状态、耗时和失败原因（飞书/钉钉的 `code` 报错也能识别，不只是看 HTTP 200）。
 - **身份与审计**：`server.users` 配置 `viewer` / `operator` / `admin` 三档令牌；viewer 只读，operator 可发布、取消、回滚，admin 还能改服务配置、重载配置、删服务；不配 users 时退回「单 token = admin」。发布、取消、回滚、配置变更、webhook 收发全部写 `audit_log`（含操作人与来源 IP），保留 90 天且至少 2000 条。
 - **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 或 `server.users` 后，API 与页面请求需带 `Authorization: Bearer <token>`；`DEPLOY_HUB_TOKEN` 始终视为 admin，避免 users 配坏后彻底进不去。
 - **远程执行预留**：`app/executor.py` 定义了 `Executor` 抽象，本机 `LocalExecutor` 已实现，`RemoteSshExecutor` 占位待扩展，本期不启用。
@@ -200,6 +200,8 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/deploys/{id}/log` | 全量日志纯文本 |
 | GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `step` / `done` / `failed` |
 | GET | `/api/audit?limit=50&offset=0&actor=&action=` | 审计日志（仅 admin） |
+| GET | `/api/notify` | 已配置的通知渠道（地址打码、是否加签）与默认策略 |
+| POST | `/api/notify/test?only=feishu,wecom` | 通知自检：给每个渠道各发一条测试消息，返回逐条 `{type,url,ok,status,ms,detail}`（仅 admin） |
 
 设置令牌后，请求带 `Authorization: Bearer <token>`；前端令牌存 `localStorage`（key `dh_token`）。
 页面支持 `?token=<token>` 直达登录：前端读取后写入 `localStorage` 并从地址栏抹掉。已保存令牌时顶栏只显示「令牌」按钮，点开才出现输入框；接口返回 401 时输入框自动展开。
@@ -218,6 +220,23 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 - 发布弹窗里分支是文本输入框，默认填服务配置的分支，可改成 `develop`、`release/0.2.x` 等任意分支；选择的取值随发布记录落库，历史列表和详情里都能看到当次用的分支。
 - 拉取前先用 `git ls-remote --heads` 预检：远端没有该分支就直接失败终止，不执行 clone/build，避免拿旧代码发出去。
 - 分支名只允许 `字母/数字/._/-`，用于阻止把用户输入直接拼进 shell 命令。
+
+## 通知渠道与自检
+
+```yaml
+server:
+  public_base_url: https://example.com/hub
+  notify_channels:
+    - type: feishu          # feishu / dingtalk / wecom / slack / generic
+      url: https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+      secret: xxx           # 飞书/钉钉开启加签时才要
+      when: [fail]          # all / success / fail / rollback / off，也可写单个字符串
+```
+
+- 每个渠道独立发送，一条挂了不影响其余渠道，也不影响发布结果。
+- 配完别等真实发布失败才发现地址写错：顶栏「通知自检」（admin 可见）会逐渠道发一条测试消息，列出送达状态、HTTP 码、耗时和失败原因；也可以直接 `POST /api/notify/test?only=feishu`。
+- 飞书/钉钉的机器人在地址写错时 HTTP 仍返回 200，只有响应体里的 `code`/`errcode` 非 0，自检会把它标成失败并附上原始返回。
+- 通知地址里的 hook token 在页面与接口回显时都是打码的，完整地址只在服务端配置里。
 
 ## 安全边界
 
