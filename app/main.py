@@ -53,7 +53,9 @@ async def lifespan(_: FastAPI):
         guard.release_instance_lock(LOCK_PATH)
 
 
-app = FastAPI(title="deploy-hub", version="0.2.0", lifespan=lifespan)
+APP_VERSION = "0.3.0"
+
+app = FastAPI(title="deploy-hub", version=APP_VERSION, lifespan=lifespan)
 
 db.init_db()
 
@@ -164,7 +166,7 @@ def meta(request: Request):
     except HTTPException:
         user = None
     return {
-        "version": "0.2.0",
+        "version": APP_VERSION,
         "engine_status": "running" if runner.busy else ("queued" if runner.queue_len else "idle"),
         "current_deploy_id": runner.current_id,
         # 并发发布时可能同时有多个任务在跑，前端据此显示「发布中 N」
@@ -199,7 +201,7 @@ def healthz():
     status = "ok" if db_ok and level != "blocked" else ("degraded" if db_ok else "error")
     body = {
         "status": status,
-        "version": "0.2.0",
+        "version": APP_VERSION,
         "uptime_sec": int(time.time() - START_TS),
         "engine_status": "running" if runner.busy else "idle",
         "running": len(runner.running),
