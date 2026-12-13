@@ -3,15 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
   <title>deploy-hub · 轻量发布平台</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-logo">▲</span>
-      <span class="brand-name">deploy-hub</span>
-      <span class="brand-version" id="meta-version"></span>
+    <div class="topbar-left">
+      <span class="brand-mark" aria-hidden="true">▲</span>
+      <span class="brand-text">
+        <span class="brand-name">deploy-hub</span>
+        <span class="brand-version" id="meta-version"></span>
+      </span>
     </div>
     <div class="topbar-status">
       <span class="engine" title="引擎状态">
@@ -33,10 +36,13 @@
     <!-- 服务卡片列表 -->
     <section class="section">
       <div class="section-head">
-        <h2>服务列表</h2>
+        <div class="section-title">
+          <h2>服务列表</h2>
+          <p class="section-desc">每条配置对应一个可发布目标：拉代码、构建、落包、健康检查，失败自动回滚</p>
+        </div>
         <div class="section-actions">
+          <button type="button" id="refresh-services" class="btn btn-ghost btn-small">刷新</button>
           <button type="button" id="add-service" class="btn btn-primary">＋ 新增服务</button>
-          <button type="button" id="refresh-services" class="btn btn-ghost">刷新</button>
         </div>
       </div>
       <div class="grid" id="services-grid">
@@ -47,19 +53,26 @@
     <!-- 进行中的发布（实时日志） -->
     <section class="section" id="active-section" hidden>
       <div class="section-head">
-        <h2>发布进行中</h2>
+        <div class="section-title">
+          <h2>发布进行中</h2>
+          <p class="section-desc">日志实时推送，可随时取消；页面关闭不影响远端执行</p>
+        </div>
         <div class="section-actions">
           <label class="autoscroll-toggle">
             <input type="checkbox" id="autoscroll-toggle" checked /> 自动滚动
           </label>
-          <button type="button" id="cancel-deploy" class="btn btn-danger">取消发布</button>
-          <button type="button" id="close-active" class="btn btn-ghost">收起</button>
+          <button type="button" id="cancel-deploy" class="btn btn-danger btn-small">取消发布</button>
+          <button type="button" id="close-active" class="btn btn-ghost btn-small">收起</button>
         </div>
       </div>
       <div class="active-banner" id="active-banner" hidden></div>
       <div class="active-meta" id="active-meta"></div>
       <div class="steps" id="active-steps"></div>
       <div class="log-panel">
+        <div class="log-head">
+          <span class="log-title">实时日志</span>
+          <span class="log-hint">按阶段分组输出</span>
+        </div>
         <pre id="active-log" class="log-body"></pre>
       </div>
     </section>
@@ -67,12 +80,15 @@
     <!-- 历史记录 -->
     <section class="section">
       <div class="section-head">
-        <h2>发布历史</h2>
+        <div class="section-title">
+          <h2>发布历史</h2>
+          <p class="section-desc">点击任意一行查看阶段耗时与完整日志</p>
+        </div>
         <div class="section-actions">
           <select id="history-service-filter" class="select">
             <option value="">全部服务</option>
           </select>
-          <button type="button" id="refresh-history" class="btn btn-ghost">刷新</button>
+          <button type="button" id="refresh-history" class="btn btn-ghost btn-small">刷新</button>
         </div>
       </div>
       <div class="table-wrap">
@@ -93,6 +109,10 @@
             <tr><td colspan="8" class="empty-hint">正在加载…</td></tr>
           </tbody>
         </table>
+        <div class="table-foot" id="history-foot" hidden>
+          <span id="history-count"></span>
+          <button type="button" id="history-more" class="btn btn-ghost btn-small" hidden>加载更多</button>
+        </div>
       </div>
     </section>
   </main>
@@ -120,7 +140,7 @@
     <aside class="drawer">
       <div class="drawer-head">
         <h3 id="detail-title">发布详情</h3>
-        <button type="button" id="detail-close" class="btn btn-ghost">关闭</button>
+        <button type="button" id="detail-close" class="btn btn-ghost btn-small">关闭</button>
       </div>
       <div class="drawer-meta" id="detail-meta"></div>
       <div class="tabs">

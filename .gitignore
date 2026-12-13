@@ -14,3 +14,5 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+# 本地截图临时目录（归档用的成品图在 docs/images/ui/ 下）
+.shots/

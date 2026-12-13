@@ -54,7 +54,10 @@
     detailTab: "steps",
     pendingService: null,
     editorName: null,      // 服务配置弹窗当前编辑的服务名，null 表示新增
-    busy: false
+    busy: false,
+    historyLimit: 20,      // 历史表分页：首屏 20 条，点「加载更多」每次 +20
+    historyHasMore: false,
+    historyLoading: false
   };
 
   // ---------- DOM 引用 ----------
@@ -95,6 +98,9 @@
     historyBody: $("history-body"),
     historyFilter: $("history-service-filter"),
     refreshHistory: $("refresh-history"),
+    historyFoot: $("history-foot"),
+    historyCount: $("history-count"),
+    historyMore: $("history-more"),
 
     reasonModal: $("reason-modal"),
     reasonTitle: $("reason-title"),
@@ -147,18 +153,55 @@
       " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
   }
 
+  function pad2(n) { return n < 10 ? "0" + n : "" + n; }
+
+  // 表格里的时间拆成「日期 + 时刻」两行，日期弱化，扫视时以时刻为主
+  function fmtDate(iso) {
+    if (!iso) return "—";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    var sameYear = d.getFullYear() === new Date().getFullYear();
+    return sameYear
+      ? pad2(d.getMonth() + 1) + "-" + pad2(d.getDate())
+      : d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+
+  function fmtClock(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+
+  function fmtRelative(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    var diff = Date.now() - d.getTime();
+    if (diff < 0) return fmtTime(iso);
+    var min = Math.floor(diff / 60000);
+    if (min < 1) return "刚刚";
+    if (min < 60) return min + " 分钟前";
+    var hour = Math.floor(min / 60);
+    if (hour < 24) return hour + " 小时前";
+    if (hour < 48) return "昨天 " + fmtClock(iso).slice(0, 5);
+    return fmtDate(iso) + " " + fmtClock(iso).slice(0, 5);
+  }
+
+  // 耗时统一成 117ms / 22.0s / 3m30s，位宽一致，便于纵向比较
   function fmtDuration(ms) {
     if (ms === null || ms === undefined) return "—";
-    if (ms < 1000) return ms + " ms";
+    if (ms < 1000) return ms + "ms";
     var s = ms / 1000;
-    if (s < 60) return s.toFixed(1) + " s";
+    if (s < 60) return s.toFixed(1) + "s";
     var m = Math.floor(s / 60);
-    return m + " 分 " + Math.round(s % 60) + " 秒";
+    var rest = Math.round(s % 60);
+    return m + "m" + (rest < 10 ? "0" + rest : rest) + "s";
   }
 
   function statusBadge(status) {
     var m = STATUS_META[status] || { label: status || "未知", cls: "st-pending" };
-    return '<span class="badge ' + m.cls + '">' + esc(m.label) + "</span>";
+    return '<span class="badge ' + m.cls + '"><i class="st-dot"></i>' + esc(m.label) + "</span>";
   }
 
   function typeBadge(type) {
@@ -263,7 +306,12 @@
 
   function renderServices() {
     if (!state.services.length) {
-      els.servicesGrid.innerHTML = '<p class="empty-hint">暂无服务配置</p>';
+      els.servicesGrid.innerHTML =
+        '<div class="empty">' +
+          '<div class="empty-icon">＋</div>' +
+          "<strong>还没有配置任何服务</strong>" +
+          "<span>点右上角「新增服务」，粘贴一条 YAML 即可热生效</span>" +
+        "</div>";
       return;
     }
     els.servicesGrid.innerHTML = "";
@@ -274,8 +322,11 @@
       var last = svc.last_deploy;
       var lastHtml = last
         ? statusBadge(last.status) +
-          '<span class="muted"> ' + esc(fmtTime(last.finished_at)) + "</span>"
+          '<span class="muted" title="' + esc(fmtTime(last.finished_at)) + '">' +
+          esc(fmtRelative(last.finished_at)) + "</span>"
         : '<span class="muted">尚未发布</span>';
+
+      if (last && last.status) card.className += " card--" + last.status;
 
       card.innerHTML =
         '<div class="card-head">' +
@@ -283,16 +334,18 @@
           typeBadge(svc.deploy_type) +
         "</div>" +
         '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
-        '<div class="card-meta">' +
-          '<span>端口：<b>' + esc(svc.port != null ? svc.port : "—") + "</b></span>" +
-          '<span>分支：<b>' + esc(svc.branch || "—") + "</b></span>" +
-          '<span>保留：<b>' + esc(svc.keep_count != null ? svc.keep_count : "—") + " 份</b></span>" +
-        "</div>" +
+        '<dl class="card-meta">' +
+          "<div><dt>端口</dt><dd>" +
+            (svc.port != null ? esc(svc.port) : '<span class="muted">静态站点</span>') + "</dd></div>" +
+          "<div><dt>分支</dt><dd>" + esc(svc.branch || "—") + "</dd></div>" +
+          "<div><dt>保留</dt><dd>" +
+            (svc.keep_count != null ? esc(svc.keep_count) + " 份" : "—") + "</dd></div>" +
+        "</dl>" +
         '<div class="card-last">最近发布：' + lastHtml + "</div>" +
         '<div class="card-actions">' +
           '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>' +
-          '<button type="button" class="btn btn-ghost btn-config" data-name="' + esc(svc.name) + '">查看配置</button>' +
-          '<button type="button" class="btn btn-ghost btn-edit" data-name="' + esc(svc.name) + '">编辑</button>' +
+          '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>' +
+          '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>' +
         "</div>" +
         '<div class="card-config" hidden></div>';
 
@@ -477,13 +530,29 @@
     els.activeSteps.innerHTML = "";
     els.cancelDeploy.disabled = false;
 
-    // 回填已有日志（避免订阅前的事件丢失）
+    // 先看任务是否已结束：终态任务由 /stream 从头回放，此时再回填一次会整段重复
+    var snapshot = null;
+    try { snapshot = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId)); } catch (e) { /* 忽略 */ }
+    var finished = snapshot && ["success", "failed", "cancelled"].indexOf(snapshot.status) >= 0;
+
+    if (finished) {
+      try {
+        var full = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId) + "/log");
+        appendLog(typeof full === "string" ? full : "");
+      } catch (e) { /* 日志可能尚未落盘 */ }
+      renderActiveMeta(snapshot);
+      renderSteps(els.activeSteps, snapshot.steps || []);
+      finishActive(snapshot.status, snapshot.commit, snapshot.error);
+      els.activeSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+
+    // 进行中：先回填已产生的日志（events 流只推订阅之后的事件），再订阅增量
     try {
       var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId) + "/log");
       appendLog(typeof log === "string" ? log : "");
     } catch (e) { /* 日志可能尚未生成 */ }
 
-    // 拉取详情并渲染步骤
     await refreshActiveDetail();
 
     // 轮询步骤与状态（步骤事件不落 SSE，靠详情接口刷新）
@@ -501,6 +570,16 @@
     });
 
     els.activeSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // 任务结束后用完整日志重刷，避免订阅/回填竞态导致首尾缺行
+  async function reloadActiveLog() {
+    if (!state.active) return;
+    try {
+      var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(state.active.deployId) + "/log");
+      els.activeLog.textContent = "";
+      appendLog(typeof log === "string" ? log : "");
+    } catch (e) { /* 忽略 */ }
   }
 
   async function refreshActiveDetail(force) {
@@ -545,6 +624,7 @@
     }
     els.cancelDeploy.disabled = true;
     refreshActiveDetail(true);
+    reloadActiveLog();
     loadMeta();
     loadServices();
     loadHistory();
@@ -566,7 +646,24 @@
       if (ln === "") return;
       var div = document.createElement("div");
       div.className = "log-line";
-      div.textContent = ln;
+      if (/^=====/.test(ln)) {
+        div.className += " log-stage";
+        div.textContent = ln;
+      } else if (/^\[error\]/.test(ln) || /(Exception|Traceback|失败)/.test(ln)) {
+        div.className += " log-err";
+        div.textContent = ln;
+      } else if (/^\[stderr\]/.test(ln)) {
+        div.className += " log-warn";
+        div.textContent = ln;
+      } else {
+        var m = ln.match(/^\[([a-z]+)\]\s?([\s\S]*)$/);
+        if (m) {
+          div.innerHTML = '<span class="log-tag">' + esc(m[1]) + "</span>" + esc(m[2]);
+        } else {
+          div.className += " log-dim";
+          div.textContent = ln;
+        }
+      }
       els.activeLog.appendChild(div);
     });
     autoScroll(els.activeLog);
@@ -633,20 +730,41 @@
   }
 
   // ---------- 历史记录 ----------
-  async function loadHistory() {
+  async function loadHistory(reset) {
+    if (state.historyLoading) return;
+    if (reset) state.historyLimit = 20;
+    state.historyLoading = true;
     var svc = els.historyFilter.value;
-    var url = "/api/deploys?limit=50" + (svc ? "&service=" + encodeURIComponent(svc) : "");
+    // 多取一条：返回条数超出 limit 说明还有更早的记录，按钮才显示
+    var url = "/api/deploys?limit=" + (state.historyLimit + 1) +
+      (svc ? "&service=" + encodeURIComponent(svc) : "");
     try {
-      var list = await apiFetch("GET", url);
-      renderHistory(list || []);
+      var list = (await apiFetch("GET", url)) || [];
+      state.historyHasMore = list.length > state.historyLimit;
+      renderHistory(list.slice(0, state.historyLimit));
     } catch (e) {
+      state.historyHasMore = false;
+      els.historyFoot.hidden = true;
       els.historyBody.innerHTML = '<tr><td colspan="8" class="empty-hint">加载失败：' + esc(e.message) + "</td></tr>";
+    } finally {
+      state.historyLoading = false;
     }
   }
 
+  function loadMoreHistory() {
+    state.historyLimit += 20;
+    loadHistory(false);
+  }
+
   function renderHistory(list) {
+    els.historyFoot.hidden = false;
+    els.historyCount.textContent = list.length
+      ? "已加载 " + list.length + " 条" + (state.historyHasMore ? "，更早的记录未展开" : "")
+      : "";
+    els.historyMore.hidden = !state.historyHasMore;
+
     if (!list.length) {
-      els.historyBody.innerHTML = '<tr><td colspan="8" class="empty-hint">暂无发布记录</td></tr>';
+      els.historyBody.innerHTML = '<tr><td colspan="8" class="empty-hint">暂无发布记录，触发一次发布后这里会出现结果</td></tr>';
       return;
     }
     els.historyBody.innerHTML = "";
@@ -654,14 +772,18 @@
       var tr = document.createElement("tr");
       tr.className = "history-row";
       tr.innerHTML =
-        "<td>" + esc(fmtTime(d.started_at)) + "</td>" +
-        "<td><b>" + esc(d.service_name) + "</b></td>" +
-        "<td><code>" + esc(d.branch || "—") + "</code></td>" +
-        "<td>" + esc(d.trigger || "—") + "</td>" +
+        '<td class="cell-time" title="' + esc(fmtTime(d.started_at)) + '">' +
+          '<span class="t-date">' + esc(fmtDate(d.started_at)) + "</span>" +
+          '<span class="t-clock">' + esc(fmtClock(d.started_at)) + "</span>" +
+        "</td>" +
+        '<td class="cell-service">' + esc(d.service_name) + "</td>" +
+        '<td><code class="chip">' + esc(d.branch || "—") + "</code></td>" +
+        '<td class="cell-muted">' + esc(d.trigger || "—") + "</td>" +
         "<td>" + statusBadge(d.status) + "</td>" +
-        "<td><code>" + esc(shortCommit(d.commit)) + "</code></td>" +
-        "<td>" + esc(fmtDuration(d.duration_ms)) + "</td>" +
-        '<td class="err-cell">' + esc(d.error || "") + "</td>";
+        '<td><code class="commit">' + esc(shortCommit(d.commit)) + "</code></td>" +
+        '<td class="cell-duration" title="' + esc(fmtDuration(d.duration_ms)) + '">' +
+          esc(fmtDuration(d.duration_ms)) + "</td>" +
+        '<td class="err-cell" title="' + esc(d.error || "") + '">' + esc(d.error || "") + "</td>";
       tr.addEventListener("click", function () { openDetail(d.id); });
       els.historyBody.appendChild(tr);
     });
@@ -714,16 +836,23 @@
       row.className = "step";
       var status = s ? s.status : "pending";
       var label = (s && s.summary) ? s.summary : "";
+      // 没有执行记录的阶段不该显示「排队中」，直接用「未执行」
+      var badgeHtml = s
+        ? statusBadge(status)
+        : '<span class="badge st-pending"><i class="st-dot"></i>未执行</span>';
+      var timeText = s
+        ? (fmtClock(s.started_at) || "—") + " → " + (fmtClock(s.finished_at) || "执行中")
+        : "未执行";
       row.innerHTML =
         '<div class="step-head">' +
           '<span class="step-dot ' + esc(status) + '"></span>' +
           '<b>' + esc(name) + "</b>" +
-          "<span>" + statusBadge(status) + "</span>" +
+          "<span>" + badgeHtml + "</span>" +
         "</div>" +
         (label ? '<div class="step-summary">' + esc(label) + "</div>" : "") +
-        '<div class="step-time muted">' +
-          (s ? esc(fmtTime(s.started_at)) + " → " + esc(fmtTime(s.finished_at)) : "未执行") +
-        "</div>";
+        '<div class="step-time" title="' +
+          (s ? esc(fmtTime(s.started_at)) + " → " + esc(fmtTime(s.finished_at)) : "") +
+        '">' + esc(timeText) + "</div>";
       container.appendChild(row);
     });
   }
@@ -738,8 +867,9 @@
     els.serviceModal.addEventListener("click", function (e) {
       if (e.target === els.serviceModal) closeServiceModal();
     });
-    els.refreshHistory.addEventListener("click", function () { loadHistory(); });
-    els.historyFilter.addEventListener("change", function () { loadHistory(); });
+    els.refreshHistory.addEventListener("click", function () { loadHistory(true); });
+    els.historyFilter.addEventListener("change", function () { loadHistory(true); });
+    els.historyMore.addEventListener("click", loadMoreHistory);
 
     els.tokenSave.addEventListener("click", function () {
       setToken(els.tokenInput.value.trim());

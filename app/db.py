@@ -112,16 +112,22 @@ def add_step(deploy_id: str, name: str, status: str,
         )
 
 
-def list_deploys(limit: int = 50, service: str | None = None) -> list[dict[str, Any]]:
+def list_deploys(limit: int = 50, service: str | None = None,
+                 offset: int = 0) -> list[dict[str, Any]]:
+    """按开始时间倒序分页。offset 供前端「加载更多」增量追加。"""
+    limit = max(1, min(int(limit or 50), 200))
+    offset = max(0, int(offset or 0))
     with _lock, _conn() as c:
         if service:
             rows = c.execute(
-                "SELECT * FROM deploys WHERE service_name=? ORDER BY started_at DESC LIMIT ?",
-                (service, limit),
+                "SELECT * FROM deploys WHERE service_name=? ORDER BY started_at DESC"
+                " LIMIT ? OFFSET ?",
+                (service, limit, offset),
             ).fetchall()
         else:
             rows = c.execute(
-                "SELECT * FROM deploys ORDER BY started_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM deploys ORDER BY started_at DESC LIMIT ? OFFSET ?",
+                (limit, offset),
             ).fetchall()
         return [dict(r) for r in rows]
 

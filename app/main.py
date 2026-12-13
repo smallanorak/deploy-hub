@@ -208,8 +208,9 @@ def cancel(deploy_id: str, _: None = Depends(_auth)):
 
 
 @app.get("/api/deploys")
-def deploys(limit: int = 50, service: str | None = None, _: None = Depends(_auth)):
-    return db.list_deploys(limit=limit, service=service)
+def deploys(limit: int = 50, service: str | None = None, offset: int = 0,
+            _: None = Depends(_auth)):
+    return db.list_deploys(limit=limit, service=service, offset=offset)
 
 
 @app.get("/api/deploys/{deploy_id}")

@@ -14,8 +14,9 @@
 - **发布前预检**：构建之前先查目标目录是否可写、systemd 单元是否存在、磁盘余量是否够新包的三倍，权限/路径问题 1 秒内暴露，不用等构建完才失败。
 - **原子落包**：jar 先写同目录临时文件再 `os.replace`，不会出现「写了 20MB 的半包」；属主异常时给出可直接执行的 `chown` 提示。
 - **失败自动回滚**：健康检查不通过时，用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤。
-- **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。
-- **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`。
+- **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色。
+- **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`）。
+- **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`。
 - **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 按 `keep_count` 轮转；symlink 切换留下的 `*.legacy-*` 实体目录同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
 - **结果通知**：配置 `server.notify_webhook` 后，发布结束推送一条 JSON（服务名、状态、commit、耗时、错误），默认只推失败，`notify_on: all` 可改成全量；推送失败只写日志，不影响发布。
 - **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 后所有 API 与页面请求需带 `Authorization: Bearer <token>`。
@@ -146,7 +147,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/services/{name}/branches?refresh=false` | 远端分支列表（60 秒缓存，失败回落到默认分支） |
 | POST | `/api/services/{name}/deploy` | 触发发布，body `{"reason":"手动触发","branch":"develop"}`；`branch` 可省略（默认 main）；忙/禁用返回 409，分支名非法返回 422 |
 | POST | `/api/deploys/{id}/cancel` | 取消进行中任务 |
-| GET | `/api/deploys?limit=50&service=` | 历史记录 |
+| GET | `/api/deploys?limit=20&offset=0&service=` | 历史记录，按开始时间倒序分页；`limit` 上限 200 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
 | GET | `/api/deploys/{id}/log` | 全量日志纯文本 |
 | GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `done` / `failed` |
