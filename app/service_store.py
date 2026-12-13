@@ -85,6 +85,11 @@ def validate(svc: Any) -> dict[str, Any]:
         _require(isinstance(svc["port"], int) and 0 <= svc["port"] <= 65535, "port 必须是 0~65535 的整数")
     if svc.get("keep_count") is not None:
         _require(isinstance(svc["keep_count"], int) and svc["keep_count"] >= 1, "keep_count 必须 ≥ 1")
+    # group 只影响前端分组显示，留空即不分组；限制长度避免把整段说明塞进标题
+    if svc.get("group") is not None:
+        _require(isinstance(svc["group"], str), "group 必须是字符串（例如 业务系统 / 基础设施）")
+        svc["group"] = svc["group"].strip()
+        _require(len(svc["group"]) <= 40, "group 最长 40 个字符")
 
     build = svc.get("build") or {}
     _require(isinstance(build, dict), "build 必须是映射")

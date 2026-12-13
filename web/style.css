@@ -301,6 +301,34 @@ code, pre, .mono { font-family: var(--font-mono); }
   gap: var(--sp-16);
 }
 
+/* 服务分组标题：横跨整行，卡片仍按网格排 */
+.group-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-8);
+  margin-top: var(--sp-4);
+  padding-bottom: var(--sp-4);
+  border-bottom: 1px solid var(--border);
+}
+.group-head:first-child { margin-top: 0; }
+.group-head h3 {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+.group-head .muted { font-size: var(--fs-xs); }
+
+#service-q { width: 190px; }
+#service-count { font-size: var(--fs-xs); white-space: nowrap; }
+
+@media (max-width: 640px) {
+  #service-q { flex: 1 1 100%; width: auto; }
+  #service-count { order: -1; }
+}
+
 .card {
   position: relative;
   overflow: hidden;

@@ -62,6 +62,10 @@
           <p class="section-desc">每条配置对应一个可发布目标：拉代码、构建、落包、健康检查，失败自动回滚</p>
         </div>
         <div class="section-actions">
+          <input type="search" id="service-q" class="input input-small"
+                 placeholder="过滤服务名 / 分组 / 描述" aria-label="过滤服务"
+                 autocomplete="off">
+          <span class="muted" id="service-count"></span>
           <button type="button" id="refresh-services" class="btn btn-ghost btn-small">刷新</button>
           <button type="button" id="add-service" class="btn btn-primary">＋ 新增服务</button>
         </div>

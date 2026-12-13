@@ -155,6 +155,7 @@ def list_services(_: User = Depends(VIEWER)):
         out.append({
             "name": svc["name"],
             "description": svc.get("description", ""),
+            "group": svc.get("group") or "",
             "deploy_type": svc.get("deploy_type"),
             "port": svc.get("port"),
             "enabled": svc.get("enabled", True),

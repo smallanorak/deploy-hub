@@ -66,6 +66,7 @@
     historyLimit: 20,      // 历史表分页：首屏 20 条，点「加载更多」每次 +20
     historyHasMore: false,
     historyRange: "",      // "" | "today" | "week"，对应工具栏两个时间 chip
+    serviceFilter: "",     // 服务列表过滤词（名称 / 分组 / 描述）
     historyLoading: false
   };
 
@@ -103,6 +104,8 @@
     tokenSave: $("token-save"),
 
     servicesGrid: $("services-grid"),
+    serviceQ: $("service-q"),
+    serviceCount: $("service-count"),
     addService: $("add-service"),
     refreshServices: $("refresh-services"),
 
@@ -480,7 +483,9 @@
   }
 
   function renderServices() {
-    if (!state.services.length) {
+    var all = state.services;
+    if (!all.length) {
+      if (els.serviceCount) els.serviceCount.textContent = "";
       els.servicesGrid.innerHTML =
         '<div class="empty">' +
           '<div class="empty-icon">＋</div>' +
@@ -489,99 +494,141 @@
         "</div>";
       return;
     }
+
+    var kw = (state.serviceFilter || "").trim().toLowerCase();
+    var list = all.filter(function (svc) { return serviceMatches(svc, kw); });
+    if (els.serviceCount) {
+      els.serviceCount.textContent = kw ? list.length + " / " + all.length : "";
+    }
+
     els.servicesGrid.innerHTML = "";
-    state.services.forEach(function (svc) {
-      var card = document.createElement("div");
-      card.className = "card" + (svc.enabled === false ? " disabled" : "");
+    if (!list.length) {
+      els.servicesGrid.innerHTML =
+        '<p class="empty-hint">没有匹配「' + esc(kw) + "」的服务，换个关键字或清空过滤再看看</p>";
+      return;
+    }
 
-      var last = svc.last_deploy;
-      // 本次耗时和同服务近 5 次中位数比：明显偏慢时标出来，不用自己去翻历史
-      var durHtml = "";
-      if (last && last.duration_ms) {
-        var typical = svc.typical_ms;
-        var slow = typical && last.duration_ms > typical * 1.8 && last.duration_ms - typical > 3000;
-        durHtml = ' <span class="muted' + (slow ? " dur-slow" : "") + '"' +
-          (typical ? ' title="近 5 次成功发布的中位数 ' + esc(fmtDuration(typical)) + '"' : "") +
-          ">" + esc(fmtDuration(last.duration_ms)) +
-          (typical ? "（通常 " + esc(fmtDuration(typical)) + "）" : "") + "</span>";
-      }
-      var lastHtml = last
-        ? statusBadge(last.status) +
-          '<span class="muted" title="' + esc(fmtTime(last.finished_at)) + '">' +
-          esc(fmtRelative(last.finished_at)) + "</span>" + durHtml
-        : '<span class="muted">尚未发布</span>';
+    // 只有配置里真的写了 group 才分组；否则保持原来的平铺，不引入空标题
+    var hasGroup = all.some(function (svc) { return (svc.group || "").trim(); });
+    if (!hasGroup) {
+      list.forEach(function (svc) { els.servicesGrid.appendChild(buildServiceCard(svc)); });
+      return;
+    }
 
-      // 线上当前版本：最近一次成功发布（含回滚），失败的发布不影响线上
-      var cur = svc.current;
-      var curHtml = cur
-        ? '<div class="card-current" title="' + esc(fmtTime(cur.finished_at)) + '">当前 ' +
-          '<code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
-          (cur.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "") +
-          ' <span class="muted">· ' + esc(fmtRelative(cur.finished_at)) + "</span></div>"
-        : '<div class="card-current muted">当前版本未知</div>';
-
-      if (last && last.status) card.className += " card--" + last.status;
-
-      // 排队 / 进行中：卡片上直接给出状态与是谁触发的，不用点进去看
-      var act = svc.active;
-      var actHtml = "";
-      if (act) {
-        card.className += " card--" + act.status;
-        actHtml = '<div class="card-active card-active--' + esc(act.status) + '">' +
-          '<i class="st-dot"></i>' +
-          (act.status === "queued" ? "排队中" : "正在发布") +
-          (act.actor ? ' <span class="muted">· ' + esc(act.actor) + "</span>" : "") +
-          "</div>";
-      }
-
-      var autoTag = (svc.webhook && svc.webhook.enabled)
-        ? '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>'
-        : "";
-
-      var actionsHtml = "";
-      if (canDo("operator")) {
-        actionsHtml += '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>';
-        actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-versions" data-name="' + esc(svc.name) + '">版本</button>';
-      }
-      if (canDo("admin")) {
-        actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>';
-        actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>';
-      }
-      if (!actionsHtml) {
-        actionsHtml = '<span class="muted readonly-hint">只读账号</span>';
-      }
-
-      card.innerHTML =
-        '<div class="card-head">' +
-          '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
-          '<span class="card-badges">' + autoTag + typeBadge(svc.deploy_type) + "</span>" +
-        "</div>" +
-        '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
-        '<dl class="card-meta">' +
-          "<div><dt>端口</dt><dd>" +
-            (svc.port != null && svc.port !== 0
-              ? esc(svc.port)
-              : '<span class="muted">静态站点</span>') + "</dd></div>" +
-          "<div><dt>分支</dt><dd>" + esc(svc.branch || "—") + "</dd></div>" +
-          "<div><dt>保留</dt><dd>" +
-            (svc.keep_count != null ? esc(svc.keep_count) + " 份" : "—") + "</dd></div>" +
-        "</dl>" +
-        actHtml +
-        '<div class="card-versions">' + curHtml +
-          '<div class="card-last">最近发布：' + lastHtml + "</div></div>" +
-        '<div class="card-actions">' + actionsHtml + "</div>" +
-        '<div class="card-config" hidden></div>';
-
-      var deployBtn = card.querySelector(".btn-deploy");
-      if (deployBtn) deployBtn.addEventListener("click", function () { openReasonModal(svc); });
-      var verBtn = card.querySelector(".btn-versions");
-      if (verBtn) verBtn.addEventListener("click", function () { openReleases(svc.name); });
-      var cfgBtn = card.querySelector(".btn-config");
-      if (cfgBtn) cfgBtn.addEventListener("click", function () { toggleConfig(card, svc.name); });
-      var editBtn = card.querySelector(".btn-edit");
-      if (editBtn) editBtn.addEventListener("click", function () { openServiceEditor(svc.name); });
-      els.servicesGrid.appendChild(card);
+    var order = [];
+    var buckets = {};
+    list.forEach(function (svc) {
+      var g = (svc.group || "").trim() || "未分组";
+      if (!buckets[g]) { buckets[g] = []; order.push(g); }
+      buckets[g].push(svc);
     });
+    order.forEach(function (g) {
+      var head = document.createElement("div");
+      head.className = "group-head";
+      head.innerHTML = "<h3>" + esc(g) + '</h3><span class="muted">' +
+        buckets[g].length + " 个服务</span>";
+      els.servicesGrid.appendChild(head);
+      buckets[g].forEach(function (svc) { els.servicesGrid.appendChild(buildServiceCard(svc)); });
+    });
+  }
+
+  function serviceMatches(svc, kw) {
+    if (!kw) return true;
+    var hay = [svc.name, svc.group || "", svc.description || ""].join(" ").toLowerCase();
+    return hay.indexOf(kw) >= 0;
+  }
+
+  function buildServiceCard(svc) {
+    var card = document.createElement("div");
+    card.className = "card" + (svc.enabled === false ? " disabled" : "");
+
+    var last = svc.last_deploy;
+    // 本次耗时和同服务近 5 次中位数比：明显偏慢时标出来，不用自己去翻历史
+    var durHtml = "";
+    if (last && last.duration_ms) {
+      var typical = svc.typical_ms;
+      var slow = typical && last.duration_ms > typical * 1.8 && last.duration_ms - typical > 3000;
+      durHtml = ' <span class="muted' + (slow ? " dur-slow" : "") + '"' +
+        (typical ? ' title="近 5 次成功发布的中位数 ' + esc(fmtDuration(typical)) + '"' : "") +
+        ">" + esc(fmtDuration(last.duration_ms)) +
+        (typical ? "（通常 " + esc(fmtDuration(typical)) + "）" : "") + "</span>";
+    }
+    var lastHtml = last
+      ? statusBadge(last.status) +
+        '<span class="muted" title="' + esc(fmtTime(last.finished_at)) + '">' +
+        esc(fmtRelative(last.finished_at)) + "</span>" + durHtml
+      : '<span class="muted">尚未发布</span>';
+
+    // 线上当前版本：最近一次成功发布（含回滚），失败的发布不影响线上
+    var cur = svc.current;
+    var curHtml = cur
+      ? '<div class="card-current" title="' + esc(fmtTime(cur.finished_at)) + '">当前 ' +
+        '<code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
+        (cur.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "") +
+        ' <span class="muted">· ' + esc(fmtRelative(cur.finished_at)) + "</span></div>"
+      : '<div class="card-current muted">当前版本未知</div>';
+
+    if (last && last.status) card.className += " card--" + last.status;
+
+    // 排队 / 进行中：卡片上直接给出状态与是谁触发的，不用点进去看
+    var act = svc.active;
+    var actHtml = "";
+    if (act) {
+      card.className += " card--" + act.status;
+      actHtml = '<div class="card-active card-active--' + esc(act.status) + '">' +
+        '<i class="st-dot"></i>' +
+        (act.status === "queued" ? "排队中" : "正在发布") +
+        (act.actor ? ' <span class="muted">· ' + esc(act.actor) + "</span>" : "") +
+        "</div>";
+    }
+
+    var autoTag = (svc.webhook && svc.webhook.enabled)
+      ? '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>'
+      : "";
+
+    var actionsHtml = "";
+    if (canDo("operator")) {
+      actionsHtml += '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>';
+      actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-versions" data-name="' + esc(svc.name) + '">版本</button>';
+    }
+    if (canDo("admin")) {
+      actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>';
+      actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>';
+    }
+    if (!actionsHtml) {
+      actionsHtml = '<span class="muted readonly-hint">只读账号</span>';
+    }
+
+    card.innerHTML =
+      '<div class="card-head">' +
+        '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
+        '<span class="card-badges">' + autoTag + typeBadge(svc.deploy_type) + "</span>" +
+      "</div>" +
+      '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
+      '<dl class="card-meta">' +
+        "<div><dt>端口</dt><dd>" +
+          (svc.port != null && svc.port !== 0
+            ? esc(svc.port)
+            : '<span class="muted">静态站点</span>') + "</dd></div>" +
+        "<div><dt>分支</dt><dd>" + esc(svc.branch || "—") + "</dd></div>" +
+        "<div><dt>保留</dt><dd>" +
+          (svc.keep_count != null ? esc(svc.keep_count) + " 份" : "—") + "</dd></div>" +
+      "</dl>" +
+      actHtml +
+      '<div class="card-versions">' + curHtml +
+        '<div class="card-last">最近发布：' + lastHtml + "</div></div>" +
+      '<div class="card-actions">' + actionsHtml + "</div>" +
+      '<div class="card-config" hidden></div>';
+
+    var deployBtn = card.querySelector(".btn-deploy");
+    if (deployBtn) deployBtn.addEventListener("click", function () { openReasonModal(svc); });
+    var verBtn = card.querySelector(".btn-versions");
+    if (verBtn) verBtn.addEventListener("click", function () { openReleases(svc.name); });
+    var cfgBtn = card.querySelector(".btn-config");
+    if (cfgBtn) cfgBtn.addEventListener("click", function () { toggleConfig(card, svc.name); });
+    var editBtn = card.querySelector(".btn-edit");
+    if (editBtn) editBtn.addEventListener("click", function () { openServiceEditor(svc.name); });
+    return card;
   }
 
   async function toggleConfig(card, name) {
@@ -1403,6 +1450,19 @@ function findService(name) {
   // ---------- 事件绑定 ----------
   function bindEvents() {
     els.refreshServices.addEventListener("click", function () { loadServices(); });
+
+    // 服务过滤：150ms 去抖，输入时只重绘卡片，不重新拉接口
+    var svcTimer = null;
+    els.serviceQ.addEventListener("input", function () {
+      clearTimeout(svcTimer);
+      svcTimer = setTimeout(function () {
+        state.serviceFilter = els.serviceQ.value || "";
+        renderServices();
+      }, 150);
+    });
+    els.serviceQ.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { els.serviceQ.value = ""; state.serviceFilter = ""; renderServices(); }
+    });
     els.addService.addEventListener("click", function () { openServiceEditor(null); });
     els.serviceCancel.addEventListener("click", closeServiceModal);
     els.serviceSave.addEventListener("click", saveService);

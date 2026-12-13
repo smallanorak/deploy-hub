@@ -21,6 +21,7 @@
 - **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`），支持按服务、状态、commit/操作人关键字筛选，另有「仅看失败」与「今天 / 近 7 天」快捷筛选（后端 `since`/`until` 闭区间，可与其它条件叠加）。历史行可 Tab 聚焦、回车进详情，Esc 关闭并把焦点归还。
 - **重启自愈**：进程被 kill / 重启时，库里残留的 `running`、`queued` 记录会在下次启动时统一标成失败（错误信息写明「服务重启导致任务中断」），界面不会永远挂着一个点不动的「进行中」。
 - **命令超时**：每条命令有硬超时（`build.timeout_sec`，默认 1800 秒），超时杀掉整棵进程树并让任务失败，卡死的编译不会永久占住唯一的 worker；git 操作另有 600 秒上限。
+- **服务多了能找**：服务列表顶部可按服务名 / 分组 / 描述过滤（支持 Esc 清空），右侧显示「命中 / 总数」；配置里写了 `group` 就按分组加小标题，没写保持原来的平铺，不引入空标题。
 - **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`；≤640px 时历史表自动变成「一行一张卡」，手机上不用横向拖表格。
 - **移动端可用**：同一套 H5 覆盖 Chromium / Firefox / WebKit 三内核与 280~1920px 视口；320px 起历史筛选工具栏自动换行不溢出，iOS 加到主屏带主题色与标题（`theme-color`、`apple-mobile-web-app-*`），微信内置浏览器与安卓 WebView 均已实测发布、回滚主路径；断网时提示「连不上 deploy-hub」而不是英文 `Failed to fetch`。
 - **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 与回滚快照 `app.jar.pre-rollback.*` 按 `keep_count` 轮转；静态目录的 `*.legacy-*`、`*.pre-rollback-*`、`*.new-*` 同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
@@ -114,6 +115,7 @@ python -m unittest tests.test_stream_offset -v   # SSE 回放按 offset 切片�
 | `webhook.watch_paths` | 只有这些路径有改动才触发；`!` 前缀为排除；空=任意改动 |
 | `webhook.allow_ips` | 只接受这些来源 IP，空=不限 |
 | `keep_count` | 保留最近 N 份版本/镜像 |
+| `group` | 可选，卡片分组标题（如 `业务系统` / `基础设施`）；留空归到「未分组」，最长 40 字符 |
 | `enabled` | `false` 时前端与 API 拒绝触发 |
 
 > systemd 形态说明：平台负责「拷新 jar 到 install_dir/app.jar + 重启单元」，数据库连接串、密钥、
