@@ -307,6 +307,28 @@ def recent_durations(service_name: str, limit: int = 5) -> list[int]:
         return [int(r["duration_ms"]) for r in rows if r["duration_ms"]]
 
 
+def recent_statuses(service_name: str, limit: int = 10) -> list[dict[str, Any]]:
+    """卡片上的最近 N 次发布结果小方块（GHA 风格），只取渲染必需的字段。"""
+    with _lock, _conn() as c:
+        rows = c.execute(
+            "SELECT id, status, \"commit\", duration_ms, COALESCE(finished_at, started_at, queued_at) AS ts"
+            " FROM deploys WHERE service_name=? AND status<>'queued'"
+            " ORDER BY ts DESC LIMIT ?",
+            (service_name, max(1, int(limit))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def count_status_since(status: str, since_iso: str) -> int:
+    """某个时间点之后指定状态的数量，概览条「24h 失败 N」用。"""
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT COUNT(*) AS n FROM deploys WHERE status=? AND COALESCE(started_at, queued_at) >= ?",
+            (status, since_iso),
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+
 def active_deploy_for(service_name: str) -> dict[str, Any] | None:
     """该服务当前排队/运行中的记录（用于 webhook 去重与队列显示）。"""
     with _lock, _conn() as c:

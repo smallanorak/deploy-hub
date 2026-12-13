@@ -100,6 +100,57 @@ def summarize(repo: Path, base: str, head: str) -> dict[str, Any]:
     }
 
 
+def _is_ancestor(repo: Path, base: str, head: str) -> bool:
+    rc, _, _ = _git(repo, ["merge-base", "--is-ancestor", base, head])
+    return rc == 0
+
+
+def count_between(repo: Path, base: str, head: str, branch: str) -> int | None:
+    """算出 base..head 的提交数；浅克隆里拿不到就逐级 deepen，实在算不出返回 None。
+
+    宁可返回 None 让前端写「有更新」，也不要用浅克隆的残缺图算出 1 这种假数字。
+    """
+    if not repo.exists():
+        return None
+    if not _has_commit(repo, base) and not _ensure_base(repo, base, branch):
+        return None
+    if not _has_commit(repo, head):
+        _git(repo, ["fetch", "--depth=1", "origin", branch], timeout=45)
+    if not _has_commit(repo, head):
+        return None
+    for _ in range(3):
+        if _is_ancestor(repo, base, head):
+            rc, out, _ = _git(repo, ["rev-list", "--count", f"{base}..{head}"])
+            if rc == 0 and out.isdigit():
+                return int(out)
+            return None
+        # 历史不连通：再往下挖一层，第三次还不行就认输（避免每次刷页都拉一遍大仓库）
+        _git(repo, ["fetch", "--deepen=50", "origin", branch], timeout=60)
+    return None
+
+
+def sync_state(service: dict[str, Any], base: str | None = None) -> dict[str, Any]:
+    """线上版本 vs 远端最新提交，给卡片状态点用；永远返回可渲染的 dict。"""
+    git_cfg = service.get("git") or {}
+    url = (git_cfg.get("url") or "").strip()
+    branch = (git_cfg.get("branch") or "main").strip() or "main"
+    if not url:
+        return {"state": "na", "reason": "未配置 git，没有同步概念"}
+
+    head, why = remote_head(url, branch)
+    if not head:
+        return {"state": "unknown", "reason": why, "branch": branch}
+
+    base = base or db.last_success_commit(service["name"], "")
+    if not base:
+        return {"state": "first", "head": head, "branch": branch, "reason": "还没有成功发布记录"}
+    if base == head:
+        return {"state": "current", "head": head, "last_commit": base, "branch": branch, "behind": 0}
+
+    behind = count_between(settings.workspace_dir / service["name"], base, head, branch)
+    return {"state": "behind", "head": head, "last_commit": base, "branch": branch, "behind": behind}
+
+
 def compute(service: dict[str, Any], branch: str) -> dict[str, Any]:
     """接口层入口：永远返回一个可渲染的 dict，失败也带中文 reason。"""
     git_cfg = service.get("git") or {}

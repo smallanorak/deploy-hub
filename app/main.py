@@ -4,9 +4,11 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -230,6 +232,7 @@ def list_services(_: User = Depends(VIEWER)):
         current = db.current_release(svc["name"])
         durations = sorted(db.recent_durations(svc["name"], 5))
         typical = durations[len(durations) // 2] if durations else None
+        recent = db.recent_statuses(svc["name"], 10)
         out.append({
             "name": svc["name"],
             "description": svc.get("description", ""),
@@ -260,8 +263,71 @@ def list_services(_: User = Depends(VIEWER)):
                 "finished_at": current["finished_at"], "mode": current.get("mode"),
             } if current else None,
             "typical_ms": typical,
+            # 最近 10 次结果（旧→新），卡片上画小方块，悬停看时间与耗时
+            "recent": [
+                {"id": r["id"], "status": r["status"], "commit": r["commit"],
+                 "duration_ms": r["duration_ms"], "at": r["ts"]}
+                for r in reversed(recent)
+            ],
         })
     return out
+
+
+# 同步状态缓存：远端 ls-remote 一次要几百毫秒，12 个服务不能每次都问。
+# key 带上「上次成功发布的提交」，发布成功后自然失效，不需要手工清缓存。
+_SYNC_CACHE: dict[str, tuple[float, dict]] = {}
+_SYNC_CACHE_LOCK = threading.Lock()
+SYNC_TTL_SEC = 60
+SYNC_TTL_UNKNOWN = 10
+
+
+def _sync_info(svc: dict) -> dict:
+    base = db.last_success_commit(svc["name"], "")
+    branch = ((svc.get("git") or {}).get("branch") or "main").strip() or "main"
+    key = f"{svc['name']}|{branch}|{base}"
+    now = time.time()
+    with _SYNC_CACHE_LOCK:
+        hit = _SYNC_CACHE.get(key)
+    if hit:
+        ttl = SYNC_TTL_UNKNOWN if hit[1].get("state") == "unknown" else SYNC_TTL_SEC
+        if now - hit[0] < ttl:
+            return hit[1]
+    info = preview.sync_state(svc, base)
+    with _SYNC_CACHE_LOCK:
+        if len(_SYNC_CACHE) > 200:
+            _SYNC_CACHE.clear()
+        _SYNC_CACHE[key] = (now, info)
+    return info
+
+
+@app.get("/api/summary")
+def summary(_: User = Depends(VIEWER)):
+    """一屏概览：哪些服务有未发布的新提交、24h 失败数、队列水位。
+
+    远端并发问 3 个，失败按 unknown 降级返回，绝不因为一个仓库连不上让整页报错。
+    """
+    svcs = list(settings.services)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        infos = list(pool.map(_sync_info, svcs))
+
+    counts = {"total": len(svcs), "behind": 0, "unknown": 0, "current": 0,
+              "running": len(runner.running), "queue_len": runner.queue_len,
+              "max_parallel": runner.max_parallel}
+    per: dict[str, dict] = {}
+    for svc, info in zip(svcs, infos):
+        per[svc["name"]] = info
+        st = info.get("state")
+        if st == "behind":
+            counts["behind"] += 1
+        elif st == "unknown":
+            counts["unknown"] += 1
+        elif st == "current":
+            counts["current"] += 1
+
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec="seconds")
+    counts["failures_24h"] = db.count_status_since("failed", since)
+    return {"counts": counts, "services": per,
+            "generated_at": db.now_iso(), "ttl_sec": SYNC_TTL_SEC}
 
 
 @app.get("/api/services/{name}")

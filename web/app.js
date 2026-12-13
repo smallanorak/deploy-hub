@@ -67,6 +67,9 @@
     historyHasMore: false,
     historyRange: "",      // "" | "today" | "week"，对应工具栏两个时间 chip
     serviceFilter: "",     // 服务列表过滤词（名称 / 分组 / 描述）
+    onlyBehind: false,     // 概览条「有更新」点开后只看落后远端的服务
+    summary: null,         // /api/summary：每个服务 vs 远端最新提交
+    summaryTimer: null,
     previewSeq: 0,         // 变更预览请求序号，避免旧响应回填新弹窗
     warnSig: "",           // 磁盘/内存提示签名：没变就不重绘顶栏横幅
     historyLoading: false
@@ -112,6 +115,16 @@
     serviceCount: $("service-count"),
     addService: $("add-service"),
     refreshServices: $("refresh-services"),
+    overview: $("overview"),
+    ovTotal: $("ov-total"),
+    ovTotalNum: $("ov-total-num"),
+    ovBehind: $("ov-behind"),
+    ovBehindNum: $("ov-behind-num"),
+    ovFail: $("ov-fail"),
+    ovFailNum: $("ov-fail-num"),
+    ovQueue: $("ov-queue"),
+    ovQueueNum: $("ov-queue-num"),
+    ovRefresh: $("ov-refresh"),
 
     serviceModal: $("service-modal"),
     serviceTitle: $("service-title"),
@@ -259,6 +272,10 @@
   function statusBadge(status) {
     var m = STATUS_META[status] || { label: status || "未知", cls: "st-pending" };
     return '<span class="badge ' + m.cls + '"><i class="st-dot"></i>' + esc(m.label) + "</span>";
+  }
+
+  function statusText(status) {
+    return (STATUS_META[status] || {}).label || status || "未知";
   }
 
   function typeBadge(type) {
@@ -479,6 +496,35 @@
     }
   }
 
+  // ---------- 概览与同步状态 ----------
+  function syncOf(name) {
+    return (state.summary && state.summary.services && state.summary.services[name]) || null;
+  }
+
+  async function loadSummary() {
+    try {
+      state.summary = await apiFetch("GET", "/api/summary");
+      renderOverview();
+      renderServices();
+    } catch (e) {
+      // 概览拿不到就保持旧数字，不打断主流程（远端不可读时后端自己会降级成 unknown）
+    }
+  }
+
+  function renderOverview() {
+    if (!els.overview || !state.summary) return;
+    var c = state.summary.counts || {};
+    els.overview.hidden = false;
+    els.ovTotalNum.textContent = c.total || 0;
+    els.ovBehindNum.textContent = c.behind || 0;
+    els.ovFailNum.textContent = c.failures_24h || 0;
+    els.ovQueueNum.textContent = (c.queue_len || 0) + "/" + (c.max_parallel || 1);
+    els.ovBehind.classList.toggle("is-on", state.onlyBehind);
+    els.ovBehind.classList.toggle("is-hot", (c.behind || 0) > 0);
+    els.ovFail.classList.toggle("is-hot", (c.failures_24h || 0) > 0);
+    els.ovRefresh.textContent = "更新于 " + fmtRelative(state.summary.generated_at);
+  }
+
   function renderFilter() {
     var cur = els.historyFilter.value;
     els.historyFilter.innerHTML = '<option value="">全部服务</option>';
@@ -505,15 +551,25 @@
     }
 
     var kw = (state.serviceFilter || "").trim().toLowerCase();
-    var list = all.filter(function (svc) { return serviceMatches(svc, kw); });
+    var list = all.filter(function (svc) {
+      if (state.onlyBehind) {
+        var info = syncOf(svc.name);
+        if (!info || info.state !== "behind") return false;
+      }
+      return serviceMatches(svc, kw);
+    });
     if (els.serviceCount) {
-      els.serviceCount.textContent = kw ? list.length + " / " + all.length : "";
+      var bits = [];
+      if (kw) bits.push(list.length + " / " + all.length);
+      if (state.onlyBehind) bits.push("只看有更新");
+      els.serviceCount.textContent = bits.join(" · ");
     }
 
     els.servicesGrid.innerHTML = "";
     if (!list.length) {
-      els.servicesGrid.innerHTML =
-        '<p class="empty-hint">没有匹配「' + esc(kw) + "」的服务，换个关键字或清空过滤再看看</p>";
+      els.servicesGrid.innerHTML = state.onlyBehind
+        ? '<p class="empty-hint">所有服务都跟远端一致，没有待发布的提交。点概览条「有更新」可取消筛选。</p>'
+        : '<p class="empty-hint">没有匹配「' + esc(kw) + "」的服务，换个关键字或清空过滤再看看</p>";
       return;
     }
 
@@ -602,39 +658,80 @@
     var actionsHtml = "";
     if (canDo("operator")) {
       actionsHtml += '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>';
-      actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-versions" data-name="' + esc(svc.name) + '">版本</button>';
+    }
+    var moreHtml = "";
+    if (canDo("operator")) {
+      moreHtml += '<button type="button" class="btn btn-ghost btn-small btn-versions" data-name="' + esc(svc.name) + '">版本</button>';
     }
     if (canDo("admin")) {
-      actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>';
-      actionsHtml += '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>';
+      moreHtml += '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>';
+      moreHtml += '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>';
+    }
+    if (moreHtml) {
+      actionsHtml += '<details class="more-menu"><summary class="btn btn-ghost btn-small">更多</summary>' +
+        '<div class="more-list">' + moreHtml + "</div></details>";
     }
     if (!actionsHtml) {
       actionsHtml = '<span class="muted readonly-hint">只读账号</span>';
     }
 
+    // 同步状态：先看「正在发布」，再看与远端的关系，最后才看上次结果。
+    // 顺序按「该不该现在发」排：落后 > 远端不可读 > 上次失败 > 已最新。
+    // 落后 N 个提交可以直接点开弹窗发布（弹窗里已有变更预览）
+    var syncHtml = "";
+    var info = syncOf(svc.name);
+    if (act) {
+      syncHtml = '<span class="sync-tag sync-tag--running"><i class="st-dot"></i>发布中</span>';
+    } else if (info && info.state === "behind") {
+      var n = info.behind;
+      syncHtml = '<button type="button" class="sync-tag sync-tag--behind btn-inline"' +
+        ' title="远端 ' + esc(shortCommit(info.head)) + '，当前线上 ' + esc(shortCommit(info.last_commit)) +
+        '；点一下打开发布弹窗">' +
+        (n == null ? "有新提交" : "落后 " + esc(n) + " 个提交") + "</button>";
+    } else if (info && info.state === "unknown") {
+      syncHtml = '<span class="sync-tag sync-tag--unknown" title="' + esc(info.reason || "读不到远端") + '">远端不可读</span>';
+    } else if (last && last.status === "failed") {
+      syncHtml = '<span class="sync-tag sync-tag--failed" title="最近一次发布失败，点开历史看原因">上次失败</span>';
+    } else if (info && info.state === "current") {
+      syncHtml = '<span class="sync-tag sync-tag--current" title="与上次成功发布同一提交">已最新</span>';
+    } else if (info && info.state === "first") {
+      syncHtml = '<span class="sync-tag sync-tag--unknown" title="还没有成功发布记录">未发布</span>';
+    }
+
+    // 最近 10 次结果：绿/红/灰小方块，悬停看时间、耗时、commit
+    var squaresHtml = "";
+    if (svc.recent && svc.recent.length) {
+      var sq = svc.recent.map(function (r) {
+        var t = fmtTime(r.at) + " · " + statusText(r.status) +
+          (r.duration_ms ? " · " + fmtDuration(r.duration_ms) : "") +
+          (r.commit ? " · " + shortCommit(r.commit) : "");
+        return '<i class="sq sq--' + esc(r.status) + '" title="' + esc(t) + '"></i>';
+      }).join("");
+      squaresHtml = '<div class="recent-squares" aria-label="最近发布结果">' + sq + "</div>";
+    }
+
     card.innerHTML =
       '<div class="card-head">' +
         '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
-        '<span class="card-badges">' + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
+        '<span class="card-badges">' + syncHtml + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
       "</div>" +
       '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
-      '<dl class="card-meta">' +
-        "<div><dt>端口</dt><dd>" +
-          (svc.port != null && svc.port !== 0
-            ? esc(svc.port)
-            : '<span class="muted">静态站点</span>') + "</dd></div>" +
-        "<div><dt>分支</dt><dd>" + esc(svc.branch || "—") + "</dd></div>" +
-        "<div><dt>保留</dt><dd>" +
-          (svc.keep_count != null ? esc(svc.keep_count) + " 份" : "—") + "</dd></div>" +
-      "</dl>" +
+      '<p class="card-facts muted">' +
+        (svc.port != null && svc.port !== 0 ? "端口 " + esc(svc.port) : "静态站点") +
+        " · " + esc(svc.branch || "main") +
+        (svc.keep_count != null ? " · 保留 " + esc(svc.keep_count) + " 份" : "") +
+      "</p>" +
       actHtml +
       '<div class="card-versions">' + curHtml +
-        '<div class="card-last">最近发布：' + lastHtml + "</div></div>" +
+        '<div class="card-last">最近发布：' + lastHtml + "</div>" +
+        squaresHtml + "</div>" +
       '<div class="card-actions">' + actionsHtml + "</div>" +
       '<div class="card-config" hidden></div>';
 
     var deployBtn = card.querySelector(".btn-deploy");
     if (deployBtn) deployBtn.addEventListener("click", function () { openReasonModal(svc); });
+    var syncBtn = card.querySelector(".sync-tag--behind");
+    if (syncBtn && canDo("operator")) syncBtn.addEventListener("click", function () { openReasonModal(svc); });
     var verBtn = card.querySelector(".btn-versions");
     if (verBtn) verBtn.addEventListener("click", function () { openReleases(svc.name); });
     var cfgBtn = card.querySelector(".btn-config");
@@ -1592,7 +1689,28 @@ function findService(name) {
 
   // ---------- 事件绑定 ----------
   function bindEvents() {
-    els.refreshServices.addEventListener("click", function () { loadServices(); });
+    els.refreshServices.addEventListener("click", function () { loadServices(); loadSummary(); });
+
+    // 概览条：数字即入口，点一下只留下需要处理的那部分服务
+    els.ovBehind.addEventListener("click", function () {
+      state.onlyBehind = !state.onlyBehind;
+      renderOverview();
+      renderServices();
+    });
+    els.ovTotal.addEventListener("click", function () {
+      state.onlyBehind = false;
+      state.serviceFilter = "";
+      els.serviceQ.value = "";
+      renderOverview();
+      renderServices();
+    });
+    els.ovFail.addEventListener("click", function () {
+      els.historyStatus.value = "failed";
+      loadHistory(true);
+      document.getElementById("history-table").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    els.ovQueue.addEventListener("click", function () { loadMeta(); });
+    els.ovRefresh.addEventListener("click", function () { loadSummary(); });
 
     // 服务过滤：150ms 去抖，输入时只重绘卡片，不重新拉接口
     var svcTimer = null;
@@ -1781,6 +1899,9 @@ function findService(name) {
     }
     // 顶部引擎状态每 5 秒刷新，避免停在旧页面时误判忙闲
     setInterval(function () { loadMeta(); }, 5000);
+    // 同步状态要问远端，60 秒一轮足够；后端还有一层 60 秒缓存，不会打爆代码平台
+    loadSummary();
+    setInterval(function () { loadSummary(); }, 60000);
   }
 
   init();

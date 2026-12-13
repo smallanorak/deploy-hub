@@ -57,6 +57,23 @@
   <div class="sys-banner" id="sys-banner" role="status" aria-live="polite" hidden></div>
 
   <main class="container">
+    <!-- 概览条：打开页面先看有没有事，数字都能点开对应筛选 -->
+    <div class="overview" id="overview" hidden>
+      <button type="button" class="ov-item" id="ov-total" title="全部服务">
+        <span class="ov-num" id="ov-total-num">0</span><span class="ov-label">个服务</span>
+      </button>
+      <button type="button" class="ov-item ov-item--behind" id="ov-behind" title="有未发布的新提交，点此只看这些">
+        <span class="ov-num" id="ov-behind-num">0</span><span class="ov-label">个有更新</span>
+      </button>
+      <button type="button" class="ov-item ov-item--fail" id="ov-fail" title="近 24 小时失败的发布，点此看明细">
+        <span class="ov-num" id="ov-fail-num">0</span><span class="ov-label">24h 失败</span>
+      </button>
+      <button type="button" class="ov-item" id="ov-queue" title="队列与并发额度">
+        <span class="ov-num" id="ov-queue-num">0/0</span><span class="ov-label">队列 / 额度</span>
+      </button>
+      <span class="ov-refresh muted" id="ov-refresh"></span>
+    </div>
+
     <!-- 服务卡片列表 -->
     <section class="section">
       <div class="section-head">
