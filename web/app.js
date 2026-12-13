@@ -911,17 +911,18 @@
       (data.commit_count >= 20 ? "+ " : " ") + "个提交 · " + stat;
     if (data.commits && data.commits.length) {
       els.previewList.hidden = false;
-      data.commits.forEach(function (c) {
+      // 弹窗里只铺最近 3 条，多了会撑高弹窗；完整记录发布后在详情抽屉里看
+      data.commits.slice(0, 3).forEach(function (c) {
         var li = document.createElement("li");
         li.innerHTML = '<code class="commit">' + esc(c.hash) + "</code> " +
           '<span class="preview-subj">' + esc(c.subject) + "</span>" +
           ' <span class="muted">· ' + esc(c.author) + " · " + esc(c.date) + "</span>";
         els.previewList.appendChild(li);
       });
-      if (data.truncated) {
+      if (data.commit_count > 3) {
         var more = document.createElement("li");
-        more.className = "muted";
-        more.textContent = "只显示最近 20 条，完整记录看发布后的日志";
+        more.className = "preview-more muted";
+        more.textContent = "还有 " + (data.commit_count - 3) + " 个提交，发布后在详情里看完整记录";
         els.previewList.appendChild(more);
       }
     }

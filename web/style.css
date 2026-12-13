@@ -953,11 +953,9 @@ button.sync-tag:hover { filter: brightness(0.97); }
   margin: var(--sp-8) 0 0;
   padding: 0;
   list-style: none;
-  max-height: 168px;
-  overflow-y: auto;
   font-size: var(--fs-xs);
-  scrollbar-gutter: stable;
 }
+.preview-list .preview-more { border-top: 1px dashed var(--border); padding-top: 4px; }
 .preview-list li {
   display: flex;
   gap: 6px;
