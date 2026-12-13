@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, events, notify, service_store, webhook
+from . import auth, db, events, notify, service_store, webhook
 from .auth import User, client_ip, require, resolve
 from .runner import QueueFullError, runner
 from .settings import BASE_DIR, settings
@@ -82,7 +82,8 @@ def meta(request: Request):
         "queue_len": runner.queue_len,
         "queue_max": runner.queue_max,
         "services_count": len(settings.services),
-        "auth_enabled": bool(settings.token),
+        # 只要配了 users 或 DEPLOY_HUB_TOKEN 任一，前端就需要露出令牌输入
+        "auth_enabled": auth.auth_required(),
         "user": user,
     }
 
@@ -139,8 +140,12 @@ def service_detail(name: str, _: User = Depends(VIEWER)):
 
 
 @app.get("/api/services/{name}/yaml")
-def service_yaml(name: str, _: User = Depends(VIEWER)):
-    """给「编辑」弹窗用：返回可编辑的 YAML 文本（env 不回显）。"""
+def service_yaml(name: str, _: User = Depends(ADMIN)):
+    """给「编辑」弹窗用：返回可编辑的 YAML 文本（env 不回显）。
+
+    只给 admin：导出的 YAML 里带 webhook.secret，viewer/operator 拿到就等于拿到仓库侧密钥；
+    页面上的「编辑」按钮本来也只对 admin 显示。
+    """
     svc = settings.get_service(name)
     if not svc:
         raise HTTPException(404, "服务不存在")
@@ -337,7 +342,8 @@ async def rollback_service(name: str, request: Request, body: RollbackBody = Rol
         raise HTTPException(429, str(exc))
     _audit(request, user, "deploy.rollback", name, f"target={target} reason={body.reason}")
     return {"deploy_id": res["deploy_id"], "status": "queued", "queued": True,
-            "target": target, "position": res.get("position"), "mode": "rollback"}
+            "target": target, "position": res.get("position"),
+            "ahead": res.get("ahead"), "mode": "rollback"}
 
 
 # ---------------- 自动发布（webhook） ----------------
@@ -354,6 +360,11 @@ async def hook(name: str, request: Request):
     if not webhook.allow_ip(svc, ip):
         db.add_audit(f"webhook({webhook.provider(svc)})", "hook.denied", name, "来源 IP 不在白名单", ip)
         raise HTTPException(403, "来源 IP 不在白名单")
+
+    # 先看声明的长度，别把几十 MB 的请求整个读进内存再拒绝
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_HOOK_BODY:
+        raise HTTPException(413, "webhook 请求体过大")
 
     body = await request.body()
     if len(body) > MAX_HOOK_BODY:

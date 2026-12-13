@@ -169,7 +169,7 @@ server:
 | `deploy` | jar：备份旧包 → 原子替换 → `systemctl restart` | 旧包保留，可人工回退 |
 | `healthcheck` | 按 `healthcheck.timeout_sec/interval_sec` 轮询 | 触发 `rollback` |
 | `rollback` | 还原 `app.jar.bak.*` 并重启，再跑一次健康检查 | 步骤标红，日志里写明备份文件名 |
-| `cleanup` | 版本目录、`install_dir` 备份、`*.legacy-*` 静态目录、发布日志四处轮转 | 只影响磁盘占用 |
+| `cleanup` | 版本目录、`install_dir` 备份（含回滚快照 `app.jar.pre-rollback.*`）、`*.legacy-*`/`*.pre-rollback-*` 静态目录、发布日志四处轮转 | 只影响磁盘占用 |
 
 jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以即使目标文件属主是 root、平台以普通用户运行，
 只要**目录**可写就能替换；目录也不可写时，预检阶段会直接给出：
@@ -188,6 +188,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/me` | 当前用户与角色 |
 | GET | `/api/services` | 服务列表（含最近一次发布、排队/进行中、webhook 是否开启） |
 | GET | `/api/services/{name}` | 单个服务完整配置（剔除 env，webhook.secret 打码） |
+| GET | `/api/services/{name}/yaml` | 编辑弹窗用 YAML 文本（env 不回显；含 webhook.secret，故限 admin） |
 | GET | `/api/services/{name}/branches?refresh=false` | 远端分支列表（60 秒缓存，失败回落到默认分支） |
 | POST | `/api/services/{name}/deploy` | 触发发布并入队，body `{"reason":"手动触发","branch":"develop"}`；返回 `202 {deploy_id, queued, position, ahead}`，同提交重复返回 200 `{duplicate:true}`，队列满 429，禁用 409，分支非法 422 |
 | GET | `/api/queue` | 队列快照：`queue_max` / 当前执行 / 等待项（含位置与已等待秒数） |

@@ -240,6 +240,9 @@ sudo chown -R "$USER:$USER" /var/www/xiushenji
 | 回滚按钮不出现 | 该服务历史版本没有产物记录（artifact 为空，多为旧版本记录），重新发布一次即可 |
 | webhook 没触发 | 依次看：服务是否 `enabled`、`allow_ips`、secret 是否一致、分支与 `watch_paths` 是否匹配；返回体里 error 会写明原因 |
 | webhook 401 | 签名/令牌不匹配；generic 用 `X-Deploy-Token`，GitHub 用 `X-Hub-Signature-256` |
+| webhook 413 | 请求体超过 256KB（先看 `Content-Length` 直接拒，不会读进内存），检查推送的 payload 里是否塞了大文件/全量 diff |
+| 编辑服务提示 403 | `/api/services/{name}/yaml` 限 admin：导出的 YAML 带 `webhook.secret`，operator/viewer 不给看，属预期行为 |
+| 回滚快照越积越多 | 回滚会另存 `app.jar.pre-rollback.<ts>` 与 `<web_root>.pre-rollback-<ts>`，`cleanup` 阶段按 `keep_count` 一并轮转；若仍堆积，看日志里有没有 `[cleanup]` 报错 |
 | systemctl restart 失败 | 平台进程是否有 sudo 免密；必要时给 deploy-hub 服务加 sudoers 白名单 |
 | Maven 构建慢/失败 | 服务器内存、JDK17、仓库网络；可在 .env 配 Maven 镜像 |
 | 健康检查超时 | 先 curl 本机端口确认服务真起来了；放宽 expect_status |
