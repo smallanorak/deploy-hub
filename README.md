@@ -15,12 +15,14 @@
 - **发布前预检**：构建之前先查目标目录是否可写、systemd 单元是否存在、磁盘余量是否够新包的三倍，权限/路径问题 1 秒内暴露，不用等构建完才失败。
 - **原子落包**：jar 先写同目录临时文件再 `os.replace`，不会出现「写了 20MB 的半包」；属主异常时给出可直接执行的 `chown` 提示。
 - **失败自动回滚 + 手动回滚**：健康检查不通过时用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤；也可以从「版本」列表把任一历史成功版本再发一遍——回滚模式跳过 checkout/build，直接把产物还原并重启，当前版本先另存为 `*.pre-rollback.*`。
-- **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色，详情抽屉看历史日志与实时面板同一套着色。
-- **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`）。
-- **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`。
+- **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色，详情抽屉看历史日志与实时面板同一套着色。日志读取只取尾部（最后 5000 行 / 2MB），几十 MB 的 Maven 日志不会把进程内存打满。
+- **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`），支持按服务、状态、commit/操作人关键字筛选。
+- **重启自愈**：进程被 kill / 重启时，库里残留的 `running`、`queued` 记录会在下次启动时统一标成失败（错误信息写明「服务重启导致任务中断」），界面不会永远挂着一个点不动的「进行中」。
+- **命令超时**：每条命令有硬超时（`build.timeout_sec`，默认 1800 秒），超时杀掉整棵进程树并让任务失败，卡死的编译不会永久占住唯一的 worker；git 操作另有 600 秒上限。
+- **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`；≤640px 时历史表自动变成「一行一张卡」，手机上不用横向拖表格。
 - **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 与回滚快照 `app.jar.pre-rollback.*` 按 `keep_count` 轮转；静态目录的 `*.legacy-*`、`*.pre-rollback-*`、`*.new-*` 同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
 - **多通知渠道**：`server.notify_channels` 可配多条（飞书 / 钉钉 / 企微 / Slack / 通用 JSON），逐条独立发送，单条失败不影响其它渠道、更不影响发布；支持飞书、钉钉的加签校验。旧的 `notify_webhook` 仍可用，等价于一条通用渠道。配完可用顶栏「通知自检」一键验证：逐渠道显示送达与否、HTTP 状态、耗时和失败原因（飞书/钉钉的 `code` 报错也能识别，不只是看 HTTP 200）。
-- **身份与审计**：`server.users` 配置 `viewer` / `operator` / `admin` 三档令牌；viewer 只读，operator 可发布、取消、回滚，admin 还能改服务配置、重载配置、删服务；不配 users 时退回「单 token = admin」。发布、取消、回滚、配置变更、webhook 收发全部写 `audit_log`（含操作人与来源 IP），保留 90 天且至少 2000 条。
+- **身份与审计**：`server.users` 配置 `viewer` / `operator` / `admin` 三档令牌；viewer 只读，operator 可发布、取消、回滚，admin 还能改服务配置、重载配置、删服务；不配 users 时退回「单 token = admin」。发布、取消、回滚、配置变更、webhook 收发全部写 `audit_log`（含操作人与来源 IP），保留 90 天且至少 2000 条。同一来源 IP 5 分钟内连续 30 次令牌错误会被锁 5 分钟（HTTP 429），挡掉令牌爆破和审计表灌水。
 - **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 或 `server.users` 后，API 与页面请求需带 `Authorization: Bearer <token>`；`DEPLOY_HUB_TOKEN` 始终视为 admin，避免 users 配坏后彻底进不去。
 - **远程执行预留**：`app/executor.py` 定义了 `Executor` 抽象，本机 `LocalExecutor` 已实现，`RemoteSshExecutor` 占位待扩展，本期不启用。
 
@@ -47,6 +49,7 @@ deploy-hub/
 ├── deploy/            # systemd / nginx 样例
 ├── scripts/           # 双仓推送脚本
 ├── docs/LINUX_DEPLOY.md  # 云服务器部署手册
+├── docs/ui-review.md     # 使用体验评估与改进清单（含打分、对标、优先级）
 ├── tests/               # smoke_test.py 全链路冒烟；test_deploy_ops.py 轮转/原子替换单测
 ├── requirements.txt
 └── .env.example
@@ -90,6 +93,7 @@ python -m unittest tests.test_queue_rollback -v  # 队列去重/上限/取消、
 | `git.url` / `git.branch` | clone/fetch 目标；无 git 可留空走本地目录 |
 | `build.command` | 构建命令（cwd = `build.workdir`）；`build.skip: true` 跳过 |
 | `build.artifact` | jar 形态的产物相对路径（相对仓库根） |
+| `build.timeout_sec` | 单条命令硬超时（秒），默认 1800；超时杀进程树并判失败 |
 | `jar.runtime` | `systemd` / `nohup` / `none` |
 | `jar.install_dir` | systemd 形态落包目录，平台只拷包并 `systemctl restart` |
 | `jar.service_name` | systemd 单元名；环境变量与 JAVA_OPTS 由单元的 EnvironmentFile 管理 |

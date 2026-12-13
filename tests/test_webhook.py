@@ -119,6 +119,12 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(info["commit"], "abc123")
         self.assertEqual(info["changed_paths"], ["a/b.java"])
 
+    def test_generic_without_branch_is_not_deletion(self):
+        """自定义 CI 只带 commit 很常见，不能当成删分支静默忽略。"""
+        info = webhook.parse(_svc("generic"), {"commit": "abc123"})
+        self.assertFalse(info["deleted"])
+        self.assertEqual(info["commit"], "abc123")
+
     def test_bad_json_returns_empty(self):
         self.assertEqual(webhook.parse_body(b"not-json"), {})
         self.assertEqual(webhook.parse_body(b""), {})

@@ -31,6 +31,8 @@ class QueueFullError(Exception):
 
 # 出网不稳时让 git 自己断：连续 30 秒低于 1KB/s 即中止，避免挂几分钟
 GIT_NET_OPTS = "-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30"
+# git 操作本身也加硬超时：大仓库首次 clone 要给足时间，但不能无限等
+GIT_TIMEOUT = 600.0
 
 
 class Runner:
@@ -208,10 +210,14 @@ class Runner:
             + (f" · 操作人 {item['actor']}" if item.get("actor") else "")
             + (f" · 模式 {mode}" if mode != "deploy" else "") + " =====")
 
+        # 单条命令的硬上限（默认 30 分钟）：mvn/npm 卡住时不能把唯一的 worker 永久占住
+        cmd_timeout = float((service.get("build") or {}).get("timeout_sec") or 1800)
+
         def exec_sync(cmd: str, cwd: Optional[Path] = None) -> int:
             executor = build_executor(service)
             env = {**(service.get("env", {}) or {})}
-            return executor.run(cmd, cwd or ctx.repo_dir, env, on_line, cancel)
+            return executor.run(cmd, cwd or ctx.repo_dir, env, on_line, cancel,
+                                timeout=cmd_timeout)
 
         from types import SimpleNamespace
 
@@ -219,8 +225,10 @@ class Runner:
             service=service,
             branch=use_branch,
             repo_dir=settings.workspace_dir / service["name"],
-            version_dir=settings.releases_dir / service["name"] / datetime.now(
-                timezone.utc).strftime("%Y%m%d-%H%M%S"),
+            # 带上发布号后缀：同秒两次发布（静态跳过构建时很容易撞）不能写进同一个目录，
+            # 否则原子切换和版本列表都会错乱
+            version_dir=settings.releases_dir / service["name"] / (
+                datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + deploy_id[:4]),
             env=dict(service.get("env", {}) or {}),
             state={},
         )
@@ -529,7 +537,8 @@ class Runner:
 
         cmd = f"git {GIT_NET_OPTS} ls-remote --heads {url} refs/heads/{branch}"
         try:
-            rc = LocalExecutor().run(cmd, Path.cwd(), os.environ, capture, cancel)
+            rc = LocalExecutor().run(cmd, Path.cwd(), os.environ, capture, cancel,
+                                     timeout=GIT_TIMEOUT)
         except Exception as exc:  # 网络/认证问题不当成分支不存在
             log(f"[checkout] 远端提交预读异常：{exc}")
             return "error", None
@@ -547,7 +556,7 @@ class Runner:
     def _git(cmd: str, log, cancel: threading.Event, cwd: Optional[Path] = None) -> int:
         from .executor import LocalExecutor
         return LocalExecutor().run(f"git {GIT_NET_OPTS} {cmd}", cwd or Path.cwd(), os.environ,
-                                   lambda s, l: log(l), cancel)
+                                   lambda s, l: log(l), cancel, timeout=GIT_TIMEOUT)
 
     def _git_retry(self, cmd: str, log, cancel: threading.Event,
                    cwd: Optional[Path] = None, attempts: int = 2) -> int:

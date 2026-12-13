@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import sys
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -86,11 +87,50 @@ class NotifyCase(unittest.TestCase):
     def test_dingtalk_sign_in_url(self):
         ch = {"type": "dingtalk", "url": "https://oapi.dingtalk.com/robot/send?access_token=1",
               "secret": "sec", "on": "all"}
-        url, body = notify.build_body(ch, PAYLOAD)
-        self.assertIn("timestamp=", url)
-        self.assertIn("sign=", url)
+        with mock.patch.object(notify.time, "time", return_value=1700000000.0):
+            url, body = notify.build_body(ch, PAYLOAD)
+            ts = str(int(1700000000.0 * 1000))
+            # 钉钉的 key 是 secret，待签名串是 timestamp+"\n"+secret（与飞书相反）
+            expect = urllib.parse.quote_plus(base64.b64encode(
+                hmac.new(b"sec", f"{ts}\nsec".encode(), hashlib.sha256).digest()).decode())
+        self.assertIn("timestamp=" + ts, url)
+        self.assertIn("sign=" + expect, url)
         self.assertIn("access_token=1&", url)
         self.assertEqual(body["msgtype"], "text")
+
+    def test_post_does_not_retry_client_errors(self):
+        """4xx 是地址或权限写错，重试只是白等，调用次数必须为 1。"""
+        calls = []
+
+        class Resp:
+            status_code = 403
+            text = "forbidden"
+
+        def fake_post(*a, **k):
+            calls.append(1)
+            return Resp()
+
+        ch = {"type": "generic", "url": "https://example.com/x", "secret": "", "on": "all"}
+        with mock.patch.object(notify.httpx, "post", fake_post):
+            self.assertFalse(notify._post(ch, PAYLOAD, lambda _: None))
+        self.assertEqual(len(calls), 1)
+
+    def test_post_retries_server_errors(self):
+        calls = []
+
+        class Resp:
+            status_code = 502
+            text = "bad gateway"
+
+        def fake_post(*a, **k):
+            calls.append(1)
+            return Resp()
+
+        ch = {"type": "generic", "url": "https://example.com/x", "secret": "", "on": "all"}
+        with mock.patch.object(notify.httpx, "post", fake_post), \
+                mock.patch.object(notify.time, "sleep", lambda _: None):
+            self.assertFalse(notify._post(ch, PAYLOAD, lambda _: None))
+        self.assertEqual(len(calls), 2)
 
     def test_dry_run_selector(self):
         self.assertTrue(notify._wants("all", "success"))

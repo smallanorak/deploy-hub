@@ -186,6 +186,14 @@ sudo certbot --nginx -d your.domain.example
 
 certbot 会自动追加 443 SSL 并把 80 跳转 HTTPS；务必保留 `proxy_buffering off`（SSE 实时日志依赖它）。
 
+配套的加固已在样例里写好，复制时别删：
+
+- `server_tokens off` 与 `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` 三条安全头；
+- `location /api/hooks/` 单独限速（30 次/分钟，burst 5）并限制请求体 256k，webhook 打不爆发布队列；
+- 平台只监听 `127.0.0.1:9900`，不要直接把 9900 暴露到公网——`allow_ips`、`client_ip` 的采信规则都以"前面有 nginx"为前提。
+
+**升级/重启注意**：进程被重启时，正在跑的发布会中断。平台启动会把库里残留的 `running`/`queued` 记录标成失败（错误信息"服务重启导致任务中断"），不会留下点不动的"进行中"。所以重启前先看一眼顶栏是否"引擎空闲"，有任务就等它跑完。
+
 ## 6. 接入服务
 
 ### 6.1 Spring Boot jar 服务（systemd）
@@ -199,6 +207,8 @@ certbot 会自动追加 443 SSL 并把 80 跳转 HTTPS；务必保留 `proxy_buf
 - `/etc/faq-platform/env`（600）填数据库连接串、各服务自己的 token/secret，生产默认凭据会被拒启动。
 - 平台 `services.local.yaml` 中对应段已在 `services.yaml` 模板备好：git 地址、构建命令、产物路径、
   `keep_count`、`runtime: systemd`，按服务器实际微调。
+- 构建命令默认 1800 秒硬超时（`build.timeout_sec`）：超时会杀掉整棵进程树并判失败，避免卡死的编译永久占住队列。
+  冷启动首次拉全量依赖可能偏慢，按仓库体量调到 2400 也可。
 
 ### 6.2 第二个 jar 服务（liteerp）
 

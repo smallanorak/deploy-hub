@@ -126,7 +126,10 @@ def parse(service: dict, payload: dict) -> dict[str, Any]:
                 if p:
                     changed.append(str(p))
 
-    deleted = bool(payload.get("deleted")) or set(commit) == {"0"} or not branch
+    # 只有明确标了 deleted、或 GitHub 删分支那种全 0 提交，才算删除事件。
+    # generic 触发常常只带 commit 不带分支，以前会被当成分支删除直接忽略。
+    zero = bool(commit) and set(commit) == {"0"}
+    deleted = bool(payload.get("deleted")) or zero
     return {
         "branch": branch,
         "commit": commit,

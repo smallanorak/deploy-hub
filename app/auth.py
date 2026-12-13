@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import hmac
+import threading
+import time
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
@@ -21,6 +23,38 @@ from .settings import settings
 
 ROLE_ORDER = {"viewer": 1, "operator": 2, "admin": 3}
 _ROLES_ALL = ("viewer", "operator", "admin")
+
+# 令牌爆破和审计表膨胀的兜底：同 IP 5 分钟内失败 30 次，锁 5 分钟
+FAIL_WINDOW = 300.0
+FAIL_LIMIT = 30
+BLOCK_SECONDS = 300.0
+_fail_lock = threading.Lock()
+_fails: dict[str, list[float]] = {}
+
+
+def _throttled(ip: str) -> bool:
+    now = time.monotonic()
+    with _fail_lock:
+        stamps = [t for t in _fails.get(ip, []) if now - t < FAIL_WINDOW]
+        if stamps:
+            _fails[ip] = stamps
+        else:
+            _fails.pop(ip, None)
+        return len(stamps) >= FAIL_LIMIT and now - stamps[-1] < BLOCK_SECONDS
+
+
+def _record_failure(ip: str) -> None:
+    now = time.monotonic()
+    with _fail_lock:
+        _fails.setdefault(ip, []).append(now)
+        if len(_fails) > 1024:  # 防止被大量伪造来源撑爆内存
+            for key in [k for k, v in _fails.items() if not v or now - v[-1] > FAIL_WINDOW]:
+                _fails.pop(key, None)
+
+
+def reset_throttle() -> None:
+    with _fail_lock:
+        _fails.clear()
 
 
 @dataclass(frozen=True)
@@ -71,11 +105,18 @@ def _match(token: str) -> User | None:
 def resolve(request: Request) -> User:
     if not auth_required():
         return User("anonymous", "admin")
+    ip = client_ip(request)
+    if _throttled(ip):
+        raise HTTPException(429, "令牌错误次数过多，请稍后再试",
+                            headers={"Retry-After": str(int(BLOCK_SECONDS))})
     header = request.headers.get("authorization", "")
     token = header[7:].strip() if header.lower().startswith("bearer ") else ""
     user = _match(token)
     if not user:
+        _record_failure(ip)
         raise HTTPException(401, "无效或缺失的访问令牌")
+    with _fail_lock:
+        _fails.pop(ip, None)
     return user
 
 
@@ -95,14 +136,23 @@ def require(*roles: str):
     return dep
 
 
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
 def client_ip(request: Request) -> str:
-    """取真实来源 IP：nginx 转发时看 X-Forwarded-For 的最后一跳，否则用直连地址。"""
+    """取真实来源 IP。
+
+    只有直连方是 nginx（本机回环）时才采信 X-Forwarded-For 的最后一跳：
+    否则任何人直接打 9900 端口、自带一个 XFF 头，就能冒充白名单里的 IP 绕过
+    webhook 的 allow_ips。多级反代时由 nginx 用 $proxy_add_x_forwarded_for 追加真实来源。
+    """
+    peer = getattr(request.client, "host", "") or ""
     fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
+    if fwd and peer in _LOOPBACK:
         parts = [p.strip() for p in fwd.split(",") if p.strip()]
         if parts:
             return parts[-1]
-    return getattr(request.client, "host", "") or ""
+    return peer
 
 
 def role_of(name: str) -> str:

@@ -60,6 +60,7 @@
     busy: false,
     tokenWarned: false,
     metaError: false,       // 轮询失败只提示一次，恢复后自动复位
+    engineSig: null,        // 引擎状态签名：变化时顺带刷新卡片与历史（别人触发的发布）
     historyLimit: 20,      // 历史表分页：首屏 20 条，点「加载更多」每次 +20
     historyHasMore: false,
     historyLoading: false
@@ -117,6 +118,8 @@
 
     historyBody: $("history-body"),
     historyFilter: $("history-service-filter"),
+    historyStatus: $("history-status-filter"),
+    historyQ: $("history-q"),
     refreshHistory: $("refresh-history"),
     historyFoot: $("history-foot"),
     historyCount: $("history-count"),
@@ -339,11 +342,20 @@
           toast("访问令牌无效或已更换，请重新输入", "error");
         }
       }
-      // 定时轮询时跟随引擎忙闲变化：任务结束自动刷新服务卡片与历史
-      var busy = !!meta.current_deploy_id;
-      if (state.busy !== busy) {
-        state.busy = busy;
-        if (!busy) { loadServices(); loadHistory(); }
+      // 引擎状态/队列变化就顺手刷新卡片和历史：别人手动触发或 webhook 自动发布时，
+      // 停在旧页面的人也能看到"正在发布"，不用手动刷新。新任务开始时自动展开实时面板。
+      var sig = [meta.engine_status, meta.current_deploy_id || "", meta.queue_len].join("|");
+      if (state.engineSig === null) {
+        state.engineSig = sig;
+      } else if (state.engineSig !== sig) {
+        state.engineSig = sig;
+        state.busy = !!meta.current_deploy_id;
+        loadServices();
+        loadHistory(state.historyLimit === 20);
+        if (meta.current_deploy_id &&
+            (!state.active || state.active.deployId !== meta.current_deploy_id)) {
+          openActivePanel(meta.current_deploy_id, "");
+        }
       }
     } catch (e) {
       els.engineText.textContent = "无法连接";
@@ -862,9 +874,13 @@
     if (reset) state.historyLimit = 20;
     state.historyLoading = true;
     var svc = els.historyFilter.value;
+    var status = els.historyStatus.value;
+    var keyword = (els.historyQ.value || "").trim();
     // 多取一条：返回条数超出 limit 说明还有更早的记录，按钮才显示
     var url = "/api/deploys?limit=" + (state.historyLimit + 1) +
-      (svc ? "&service=" + encodeURIComponent(svc) : "");
+      (svc ? "&service=" + encodeURIComponent(svc) : "") +
+      (status ? "&status=" + encodeURIComponent(status) : "") +
+      (keyword ? "&q=" + encodeURIComponent(keyword) : "");
     try {
       var list = (await apiFetch("GET", url)) || [];
       state.historyHasMore = list.length > state.historyLimit;
@@ -906,19 +922,19 @@
       if (!triggerText) triggerText = d.trigger || "—";
       var modeTag = d.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "";
       tr.innerHTML =
-        '<td class="cell-time" title="' + esc(fmtTime(d.started_at || d.queued_at)) + '">' +
+        '<td class="cell-time" data-label="时间" title="' + esc(fmtTime(d.started_at || d.queued_at)) + '">' +
           '<span class="t-date">' + esc(fmtDate(d.started_at || d.queued_at)) + "</span>" +
           '<span class="t-clock">' + esc(fmtClock(d.started_at || d.queued_at)) + "</span>" +
         "</td>" +
-        '<td class="cell-service">' + esc(d.service_name) + "</td>" +
-        '<td><code class="chip">' + esc(d.branch || "—") + "</code></td>" +
-        '<td class="cell-muted" title="' + esc(d.trigger || "") + '">' +
+        '<td class="cell-service" data-label="服务">' + esc(d.service_name) + "</td>" +
+        '<td data-label="分支"><code class="chip">' + esc(d.branch || "—") + "</code></td>" +
+        '<td class="cell-muted" data-label="触发" title="' + esc(d.trigger || "") + '">' +
           esc(triggerText) + modeTag + "</td>" +
-        "<td>" + statusBadge(d.status) + "</td>" +
-        '<td><code class="commit">' + esc(shortCommit(d.commit)) + "</code></td>" +
-        '<td class="cell-duration" title="' + esc(fmtDuration(d.duration_ms)) + '">' +
+        "<td data-label=\"状态\">" + statusBadge(d.status) + "</td>" +
+        '<td data-label="Commit"><code class="commit">' + esc(shortCommit(d.commit)) + "</code></td>" +
+        '<td class="cell-duration" data-label="耗时" title="' + esc(fmtDuration(d.duration_ms)) + '">' +
           esc(fmtDuration(d.duration_ms)) + "</td>" +
-        '<td class="err-cell" title="' + esc(d.error || "") + '">' + esc(d.error || "") + "</td>";
+        '<td class="err-cell" data-label="错误" title="' + esc(d.error || "") + '">' + esc(d.error || "") + "</td>";
       tr.addEventListener("click", function () { openDetail(d.id); });
       els.historyBody.appendChild(tr);
     });
@@ -1162,6 +1178,13 @@ function findService(name) {
     });
     els.refreshHistory.addEventListener("click", function () { loadHistory(true); });
     els.historyFilter.addEventListener("change", function () { loadHistory(true); });
+    els.historyStatus.addEventListener("change", function () { loadHistory(true); });
+    // 输入框做 300ms 去抖，避免每敲一个字都打一次接口
+    var qTimer = null;
+    els.historyQ.addEventListener("input", function () {
+      clearTimeout(qTimer);
+      qTimer = setTimeout(function () { loadHistory(true); }, 300);
+    });
     els.historyMore.addEventListener("click", loadMoreHistory);
 
     els.tokenSave.addEventListener("click", function () {

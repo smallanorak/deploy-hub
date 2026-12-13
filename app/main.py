@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,6 +24,13 @@ MAX_HOOK_BODY = 256 * 1024
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    # 上一进程可能被 kill 在发布途中：先把僵尸任务收尾，界面不留在"进行中"
+    try:
+        stale = db.recover_interrupted()
+        if stale:
+            print(f"[deploy-hub] 启动清理：{stale} 个中断的发布已标记为失败", flush=True)
+    except Exception as exc:  # 清理失败不能挡住启动
+        print(f"[deploy-hub] 启动清理失败：{exc}", flush=True)
     runner.start()  # 常驻 worker：即使没有新任务也等着队列
     yield
 
@@ -56,6 +63,31 @@ class RollbackBody(BaseModel):
 
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$")
 _branch_cache: dict[str, tuple[float, list[str]]] = {}
+
+# 一次 Maven 全量编译能刷出几十 MB 日志，整文件读进内存再回给浏览器会打爆进程
+LOG_TAIL_LINES = 5000
+LOG_TAIL_BYTES = 2_000_000
+
+
+def _read_log_tail(path, max_lines: int = LOG_TAIL_LINES,
+                   max_bytes: int = LOG_TAIL_BYTES) -> tuple[list[str], bool]:
+    """只取日志尾部，返回 (行列表, 是否被截断)。"""
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+            raw = fh.read()
+            # 从中间切进去的第一行可能是半行，直接丢掉
+            raw = raw.split(b"\n", 1)[1] if b"\n" in raw else raw
+            truncated = True
+        else:
+            raw = fh.read()
+            truncated = False
+    lines = raw.decode("utf-8", "replace").splitlines()
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+        truncated = True
+    return lines, truncated
 
 
 def _audit(request: Request, user: User, action: str, target: str = "", detail: str = "") -> None:
@@ -394,6 +426,9 @@ async def hook(name: str, request: Request):
     info = webhook.parse(svc, payload)
     if info["deleted"]:
         return {"ignored": "分支删除事件，忽略"}
+    # generic 触发常常只带 commit：分支缺省时回落到服务配置的分支，再走范围校验
+    if not info["branch"]:
+        info["branch"] = str((svc.get("git") or {}).get("branch") or "")
 
     actor = f"webhook:{webhook.provider(svc)}"
     db.add_audit(actor, "hook.received", name,
@@ -430,8 +465,10 @@ async def hook(name: str, request: Request):
 
 @app.get("/api/deploys")
 def deploys(limit: int = 50, service: str | None = None, offset: int = 0,
+            status: str | None = None, q: str | None = None,
             _: User = Depends(VIEWER)):
-    return db.list_deploys(limit=limit, service=service, offset=offset)
+    return db.list_deploys(limit=limit, service=service, offset=offset,
+                           status=status, q=q)
 
 
 @app.get("/api/deploys/{deploy_id}")
@@ -444,23 +481,38 @@ def deploy_detail(deploy_id: str, _: User = Depends(VIEWER)):
 
 @app.get("/api/deploys/{deploy_id}/log")
 def deploy_log(deploy_id: str, _: User = Depends(VIEWER)):
+    row = db.get_deploy(deploy_id)
+    if not row:
+        raise HTTPException(404, "发布记录不存在")
     path = db.log_path(deploy_id)
     if not path.exists():
         raise HTTPException(404, "日志不存在")
-    return FileResponse(path, media_type="text/plain; charset=utf-8")
+    lines, truncated = _read_log_tail(path)
+    if truncated:
+        lines = [f"（日志过长，仅显示最后 {LOG_TAIL_LINES} 行）", *lines]
+    return PlainTextResponse("\n".join(lines) + "\n",
+                             media_type="text/plain; charset=utf-8",
+                             headers={"X-Log-Truncated": "1" if truncated else "0"})
 
 
 @app.get("/api/deploys/{deploy_id}/stream")
 async def deploy_stream(deploy_id: str, _: User = Depends(VIEWER)):
     import json
 
+    row = db.get_deploy(deploy_id)
+    if not row:
+        # 不存在的 id 直接 404；否则 SSE 会挂着一个永不发数据的连接
+        raise HTTPException(404, "发布记录不存在")
+
     async def gen():
-        row = db.get_deploy(deploy_id)
         # 已结束的历史任务：直接回放日志后收尾，不再空等
-        if row and row["status"] in ("success", "failed", "cancelled"):
+        if row["status"] in ("success", "failed", "cancelled"):
             path = db.log_path(deploy_id)
             if path.exists():
-                for line in path.read_text(encoding="utf-8").splitlines():
+                lines, truncated = _read_log_tail(path)
+                if truncated:
+                    lines = [f"（日志过长，仅回放最后 {LOG_TAIL_LINES} 行）", *lines]
+                for line in lines:
                     yield f"event: line\ndata: {json.dumps(line, ensure_ascii=False)}\n\n"
             yield (f"event: { 'done' if row['status'] == 'success' else 'failed' }\n"
                    f"data: {json.dumps({'status': row['status'], 'commit': row.get('commit'), 'error': row.get('error')}, ensure_ascii=False)}\n\n")

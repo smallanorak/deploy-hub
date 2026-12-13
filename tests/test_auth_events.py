@@ -11,6 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fastapi import HTTPException  # noqa: E402
+
 from app import auth, events  # noqa: E402
 from app.settings import settings  # noqa: E402
 
@@ -65,6 +67,64 @@ class _Req:
     def __init__(self, token: str) -> None:
         self.headers = {"authorization": f"Bearer {token}"} if token else {}
         self.client = None
+
+
+class _Peer:
+    def __init__(self, host: str) -> None:
+        self.host = host
+
+
+class _IpReq:
+    def __init__(self, peer: str, xff: str = "") -> None:
+        self.client = _Peer(peer)
+        self.headers = {"x-forwarded-for": xff} if xff else {}
+
+
+class ClientIpCase(unittest.TestCase):
+    def test_loopback_proxy_trusts_xff(self):
+        """经 nginx（本机回环）转发时，取 XFF 最后一跳作为来源 IP。"""
+        self.assertEqual(auth.client_ip(_IpReq("127.0.0.1", "198.51.100.7")), "198.51.100.7")
+
+    def test_multi_hop_takes_last(self):
+        self.assertEqual(auth.client_ip(_IpReq("::1", "10.0.0.1, 198.51.100.7")), "198.51.100.7")
+
+    def test_direct_peer_cannot_spoof_xff(self):
+        """直连 9900 端口自带 XFF 不算数，否则能绕过 webhook allow_ips。"""
+        self.assertEqual(auth.client_ip(_IpReq("203.0.113.5", "198.51.100.7")), "203.0.113.5")
+
+    def test_no_xff_uses_peer(self):
+        self.assertEqual(auth.client_ip(_IpReq("127.0.0.1")), "127.0.0.1")
+
+
+class ThrottleCase(unittest.TestCase):
+    def setUp(self):
+        self._raw, self._token = settings.raw, settings.token
+        settings.token = ""
+        settings.raw = {"server": {"users": [{"name": "ops", "token": "good", "role": "operator"}]}}
+        auth.reset_throttle()
+
+    def tearDown(self):
+        settings.raw, settings.token = self._raw, self._token
+        auth.reset_throttle()
+
+    def test_repeated_failures_get_throttled(self):
+        req = _IpReq("198.51.100.9")
+        for _ in range(auth.FAIL_LIMIT):
+            with self.assertRaises(HTTPException) as ctx:
+                auth.resolve(req)
+            self.assertEqual(ctx.exception.status_code, 401)
+        with self.assertRaises(HTTPException) as ctx:
+            auth.resolve(req)
+        self.assertEqual(ctx.exception.status_code, 429)
+
+    def test_other_ip_not_affected(self):
+        for _ in range(auth.FAIL_LIMIT):
+            with self.assertRaises(HTTPException):
+                auth.resolve(_IpReq("198.51.100.9"))
+        # 换一个 IP 仍可正常鉴权
+        req = _IpReq("203.0.113.1")
+        req.headers = {"authorization": "Bearer good"}
+        self.assertEqual(auth.resolve(req).name, "ops")
 
 
 class EventCase(unittest.IsolatedAsyncioTestCase):

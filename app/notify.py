@@ -154,10 +154,13 @@ def build_body(channel: dict[str, Any], payload: dict[str, Any]) -> tuple[str, d
     if kind == "dingtalk":
         body = {"msgtype": "text", "text": {"content": f"{title}\n" + "\n".join(_lines(payload))}}
         if channel.get("secret"):
+            # 钉钉：key=secret，待签名串=timestamp+"\n"+secret（与飞书的 key/待签名串正好相反）。
+            # 这里写错会得到 HTTP 200 + errcode 310000，只有自检解析响应体才能发现。
             ts = str(int(time.time() * 1000))
-            key = f"{ts}\n{channel['secret']}".encode()
-            sign = urllib.parse.quote_plus(base64.b64encode(
-                hmac.new(key, b"", hashlib.sha256).digest()).decode())
+            secret = channel["secret"]
+            digest = hmac.new(secret.encode(), f"{ts}\n{secret}".encode(),
+                              hashlib.sha256).digest()
+            sign = urllib.parse.quote_plus(base64.b64encode(digest).decode())
             sep = "&" if "?" in url else "?"
             url = f"{url}{sep}timestamp={ts}&sign={sign}"
         return url, body
@@ -178,7 +181,7 @@ def _post(channel: dict[str, Any], payload: dict[str, Any],
           log: Optional[Callable[[str], None]]) -> bool:
     url, body = build_body(channel, payload)
     label = channel["type"]
-    for attempt in (1, 2):  # 失败重试一次，网络抖动时不至于漏消息
+    for attempt in (1, 2):  # 5xx/网络抖动重试一次；4xx 是地址或权限写错，重试没意义
         try:
             resp = httpx.post(url, json=body, timeout=_TIMEOUT)
             ok = 200 <= resp.status_code < 300
@@ -189,6 +192,8 @@ def _post(channel: dict[str, Any], payload: dict[str, Any],
             detail = (resp.text or "")[:200]
             if log:
                 log(f"[notify] {label} 推送失败 HTTP {resp.status_code} {detail}")
+            if resp.status_code < 500 and resp.status_code not in (408, 429):
+                return False
         except Exception as exc:
             if log:
                 log(f"[notify] {label} 推送异常（第 {attempt} 次）: {exc}")

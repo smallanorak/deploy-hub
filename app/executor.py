@@ -9,9 +9,14 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Callable, Optional
+
+
+class ExecutorTimeout(RuntimeError):
+    """命令超过约定时长仍未结束，子进程树已被终止。"""
 
 
 class Executor(ABC):
@@ -20,8 +25,13 @@ class Executor(ABC):
     @abstractmethod
     def run(self, cmd: str, cwd: Path, env: dict[str, str],
             on_line: Callable[[str, str], None],
-            cancel: Optional[threading.Event] = None) -> int:
-        """同步执行命令，逐行回调 on_line(stream, line)，返回退出码。"""
+            cancel: Optional[threading.Event] = None,
+            timeout: Optional[float] = None) -> int:
+        """同步执行命令，逐行回调 on_line(stream, line)，返回退出码。
+
+        timeout 单位为秒，超时会杀掉整棵进程树并抛 ExecutorTimeout；
+        不传表示不限时（仅用于短命令）。
+        """
 
 
 class LocalExecutor(Executor):
@@ -29,9 +39,12 @@ class LocalExecutor(Executor):
 
     def run(self, cmd: str, cwd: Path, env: dict[str, str],
             on_line: Callable[[str, str], None],
-            cancel: Optional[threading.Event] = None) -> int:
+            cancel: Optional[threading.Event] = None,
+            timeout: Optional[float] = None) -> int:
         posix = not sys.platform.startswith("win")
-        shell = ["sh", "-c", cmd] if posix else ["cmd", "/c", cmd]
+        # Windows 走 cmd /d /s /c "……"：/s 让 cmd 只剥最外层引号，
+        # 否则命令里自带引号（如 python "D:\a b\x.py"）会被拆坏
+        shell = ["sh", "-c", cmd] if posix else f'cmd /d /s /c "{cmd}"'
         merged = {**os.environ, **env}
         proc = subprocess.Popen(
             shell,
@@ -51,15 +64,37 @@ class LocalExecutor(Executor):
         reader = threading.Thread(target=self._pump, args=(proc, on_line), daemon=True)
         reader.start()
 
+        deadline = time.monotonic() + timeout if timeout else None
         while proc.poll() is None:
             if cancel is not None and cancel.is_set():
                 self._terminate_tree(proc, posix)
+                reader.join(timeout=2)
                 on_line("stderr", "[deploy-hub] 收到取消信号，已终止子进程树")
+                self._close_pipe(proc)
                 return -1
-            cancel.wait(0.3) if cancel else __import__("time").sleep(0.3)
+            if deadline is not None and time.monotonic() > deadline:
+                self._terminate_tree(proc, posix)
+                reader.join(timeout=2)
+                msg = f"[deploy-hub] 命令超过 {int(timeout)} 秒仍未结束，已终止子进程树"
+                on_line("stderr", msg)
+                self._close_pipe(proc)
+                raise ExecutorTimeout(msg)
+            if cancel is not None:
+                cancel.wait(0.3)
+            else:
+                time.sleep(0.3)
 
         reader.join(timeout=5)
+        self._close_pipe(proc)
         return proc.returncode or 0
+
+    @staticmethod
+    def _close_pipe(proc: subprocess.Popen) -> None:
+        try:
+            if proc.stdout is not None:
+                proc.stdout.close()
+        except OSError:
+            pass
 
     @staticmethod
     def _terminate_tree(proc: subprocess.Popen, posix: bool) -> None:
@@ -81,6 +116,23 @@ class LocalExecutor(Executor):
                     return
                 except subprocess.TimeoutExpired:
                     continue
+            return
+        # Windows 上 terminate 只杀掉 cmd.exe，真正的 mvn/java/python 仍在跑，
+        # 管道不关闭 → 读线程和 close() 都会被拖到子进程自然结束。用 taskkill /T 连坐。
+        if sys.platform.startswith("win"):
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                               capture_output=True, timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
             return
         proc.terminate()
         try:
@@ -104,7 +156,8 @@ class RemoteSshExecutor(Executor):
 
     def run(self, cmd: str, cwd: Path, env: dict[str, str],
             on_line: Callable[[str, str], None],
-            cancel: Optional[threading.Event] = None) -> int:
+            cancel: Optional[threading.Event] = None,
+            timeout: Optional[float] = None) -> int:
         raise NotImplementedError(
             "SSH 远程执行本期未实现（接口已预留）。当前请使用 executor: local 同机执行。"
         )

@@ -268,6 +268,25 @@ code, pre, .mono { font-family: var(--font-mono); }
   box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15);
 }
 
+/* 历史工具栏上的紧凑控件：和服务下拉、刷新按钮保持同一行 */
+.select-small { height: 30px; font-size: var(--fs-sm); padding: 0 8px; }
+.input-small {
+  height: 30px;
+  width: 170px;
+  padding: 0 10px;
+  font-size: var(--fs-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font-sans);
+}
+.input-small:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15);
+}
+
 /* ---------- 服务卡片栅格 ---------- */
 .grid {
   display: grid;
@@ -1002,6 +1021,36 @@ code, pre, .mono { font-family: var(--font-mono); }
     padding-right: var(--sp-16);
   }
   .table-foot { flex-direction: column; align-items: stretch; }
+
+  /* 窄屏把历史表改成一行一张卡：横向滚动看 8 列太难受，
+     字段名从 td 的 data-label 取，空字段直接不占位 */
+  .table thead { display: none; }
+  .table, .table tbody, .table tr, .table td { display: block; width: 100%; }
+  .table tbody tr {
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    padding: var(--sp-8) var(--sp-12);
+    margin-bottom: var(--sp-8);
+    background: var(--panel);
+  }
+  .table tbody td {
+    border: none;
+    padding: 3px 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-8);
+    text-align: left;
+    max-width: none;
+  }
+  .table tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 56px;
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+  }
+  .cell-time { display: flex; flex-direction: row; }
+  .cell-time .t-date::after { content: " "; }
+  .table tbody td:empty { display: none; }
 }
 
 /* 降低动效偏好：关闭过渡与位移 */

@@ -138,6 +138,29 @@ def finish_deploy(deploy_id: str, status: str, commit: str | None,
         )
 
 
+def recover_interrupted() -> int:
+    """进程重启后，队列在内存里已经没了：把残留的 running/queued 标成失败。
+
+    不这么做，界面上会永远挂着一个「进行中」的僵尸任务，取消按钮也点不动。
+    返回被收尾的条数。
+    """
+    with _lock, _conn() as c:
+        rows = c.execute(
+            "SELECT id FROM deploys WHERE status IN ('running','queued')").fetchall()
+        for row in rows:
+            c.execute(
+                "UPDATE deploys SET status='failed', finished_at=?, error=?"
+                " WHERE id=?",
+                (now_iso(), "服务重启导致任务中断，请重新发布", row["id"]),
+            )
+            c.execute(
+                "UPDATE deploy_steps SET status='failed', finished_at=?, summary=?"
+                " WHERE deploy_id=? AND status='running'",
+                (now_iso(), "服务重启导致任务中断", row["id"]),
+            )
+        return len(rows)
+
+
 def add_step(deploy_id: str, name: str, status: str,
              started_at: str, finished_at: str | None, summary: str) -> None:
     """按 (deploy_id, name) 幂等写：先插 running，结束时就地更新同一行。
@@ -164,24 +187,35 @@ def add_step(deploy_id: str, name: str, status: str,
 
 
 def list_deploys(limit: int = 50, service: str | None = None,
-                 offset: int = 0) -> list[dict[str, Any]]:
-    """按开始时间倒序分页。offset 供前端「加载更多」增量追加。"""
+                 offset: int = 0, status: str | None = None,
+                 q: str | None = None) -> list[dict[str, Any]]:
+    """按开始时间倒序分页。offset 供前端「加载更多」增量追加。
+
+    status 过滤成功/失败/进行中；q 按 commit 前缀、触发方式、操作人模糊匹配，
+    排查「某个提交有没有发出去」时不必翻几十页。
+    """
     limit = max(1, min(int(limit or 50), 200))
     offset = max(0, int(offset or 0))
+    where: list[str] = []
+    args: list[Any] = []
+    if service:
+        where.append("service_name=?")
+        args.append(service)
+    if status in ("queued", "running", "success", "failed", "cancelled"):
+        where.append("status=?")
+        args.append(status)
+    if q:
+        like = f"%{str(q).strip()}%"
+        where.append("(commit LIKE ? OR trigger LIKE ? OR trigger_actor LIKE ?"
+                     " OR service_name LIKE ?)")
+        args.extend([like, like, like, like])
+    sql = "SELECT * FROM deploys"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT ? OFFSET ?"
+    args.extend([limit, offset])
     with _lock, _conn() as c:
-        if service:
-            rows = c.execute(
-                "SELECT * FROM deploys WHERE service_name=?"
-                " ORDER BY COALESCE(started_at, queued_at) DESC LIMIT ? OFFSET ?",
-                (service, limit, offset),
-            ).fetchall()
-        else:
-            rows = c.execute(
-                "SELECT * FROM deploys ORDER BY COALESCE(started_at, queued_at) DESC"
-                " LIMIT ? OFFSET ?",
-                (limit, offset),
-            ).fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in c.execute(sql, args).fetchall()]
 
 
 def get_deploy(deploy_id: str) -> dict[str, Any] | None:

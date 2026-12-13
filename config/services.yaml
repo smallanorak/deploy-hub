@@ -75,6 +75,8 @@ services:
       skip: false
       command: "mvn -B -q -pl faq-platform-server -am clean package -DskipTests"
       artifact: "faq-platform-server/target/faq-platform-server.jar"
+      # 单条命令硬超时（秒），默认 1800；卡死的编译不会永久占住发布队列
+      timeout_sec: 1800
     jar:
       runtime: systemd            # systemd | nohup | none
       service_name: faq-platform

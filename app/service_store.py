@@ -43,7 +43,10 @@ def local_doc() -> dict[str, Any]:
     path = _local_path()
     if not path.exists():
         return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"services.local.yaml 解析失败，先修好这个文件再操作：{exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError("services.local.yaml 根节点必须是映射")
     return data
@@ -140,6 +143,11 @@ def _backup(path: Path) -> None:
         return
     stamp = time.strftime("%Y%m%d%H%M%S")
     target = path.with_name(f"{path.name}.bak-online-{stamp}")
+    n = 1
+    # 同一秒里连改两次（新增后立刻编辑）会撞名，直接覆盖就把上一份备份弄丢了
+    while target.exists():
+        target = path.with_name(f"{path.name}.bak-online-{stamp}-{n}")
+        n += 1
     target.write_bytes(path.read_bytes())
     olds = sorted(path.parent.glob(f"{path.name}.bak-online-*"))
     for old in olds[:-BACKUP_KEEP]:

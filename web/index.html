@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>deploy-hub · 轻量发布平台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23111827'/%3E%3Cpath d='M8 3.5 12.5 12h-9z' fill='%23f9fafb'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -92,6 +93,15 @@
           <p class="section-desc">点击任意一行查看阶段耗时与完整日志</p>
         </div>
         <div class="section-actions">
+          <input type="search" id="history-q" class="input input-small"
+                 placeholder="搜 commit / 操作人" autocomplete="off" />
+          <select id="history-status-filter" class="select select-small">
+            <option value="">全部状态</option>
+            <option value="success">成功</option>
+            <option value="failed">失败</option>
+            <option value="running">进行中</option>
+            <option value="cancelled">已取消</option>
+          </select>
           <select id="history-service-filter" class="select">
             <option value="">全部服务</option>
           </select>
