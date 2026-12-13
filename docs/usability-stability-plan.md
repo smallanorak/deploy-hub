@@ -118,7 +118,9 @@
 
 ### P1-4 发布弹窗补"影响面"
 - 状态：**已落地**。`preview.summarize()` 增加 `files: [{status,path}]`（`git diff --name-status`，
-  最多 `MAX_FILES=20`，超出置 `files_truncated`）；弹窗渲染 A/M/D/R/C/T 彩色 chip 与路径。
+  最多 `MAX_FILES=20`，超出置 `files_truncated`；`core.quotepath=false` 保证中文路径可读）；弹窗渲染
+  A/M/D/R/C/T 彩色 chip 与路径，只铺 6 条，其余给「共 N 个文件，这里列前 6 个」。
+- 提交列表在弹窗里只列最近 3 条 + 「还有 N 个提交」，避免几十个提交把弹窗撑高；完整记录仍在详情抽屉。
 - `/api/services` 补 `healthcheck{url,expect_status,timeout_sec,interval_sec}`，弹窗显示健康检查地址、
   期望码、超时，未配置时提示"发布后不会自动回滚"。
 - 参考耗时取 `typical_ms`（近 5 次成功中位数），显示为"参考耗时 25.0s"。

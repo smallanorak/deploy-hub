@@ -733,7 +733,7 @@
             (state.picked[svc.name] ? " checked" : "") +
             ' aria-label="选择 ' + esc(svc.name) + ' 用于批量发布"></label>'
           : "") +
-        '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
+        '<h3 class="card-title" title="' + esc(svc.name) + '">' + esc(svc.name) + "</h3>" +
         '<span class="card-badges">' + syncHtml + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
       "</div>" +
       '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
