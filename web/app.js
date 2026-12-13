@@ -1106,7 +1106,14 @@
       data.files.slice(0, 6).forEach(function (f) {
         var chip = document.createElement("span");
         chip.className = "file-chip file-chip--" + esc(f.status);
-        chip.innerHTML = "<b>" + esc(FILE_LABEL[f.status] || f.status) + "</b>" + esc(f.path);
+        // 深路径只留末尾两段，完整路径放 title，避免一个 chip 占掉半屏
+        var full = f.path || "";
+        var parts = full.split("/");
+        var short = full.length > 46 && parts.length > 2
+          ? "…/" + parts.slice(-2).join("/")
+          : full;
+        chip.title = full;
+        chip.innerHTML = "<b>" + esc(FILE_LABEL[f.status] || f.status) + "</b>" + esc(short);
         els.previewFiles.appendChild(chip);
       });
       // 后端最多给 20 条，弹窗里只铺 6 条，其余用一句话带过，避免撑爆变更块

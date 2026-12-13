@@ -883,6 +883,9 @@ button.sync-tag:hover { filter: brightness(0.97); }
 .modal {
   width: 420px;
   max-width: 100%;
+  max-height: calc(100vh - 2 * var(--sp-16));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--panel);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-pop);
@@ -941,6 +944,10 @@ button.sync-tag:hover { filter: brightness(0.97); }
   background: var(--bg-subtle, #f8fafc);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
+  /* 变更很多时这块自己滚，别把下面的「发布原因」和按钮顶出屏幕 */
+  max-height: min(38vh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .preview-sum {
   margin: 0;
