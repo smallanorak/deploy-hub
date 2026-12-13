@@ -14,7 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import cleanup, notify  # noqa: E402
-from app.deployers import _atomic_copy, rollback  # noqa: E402
+from app import deployers  # noqa: E402
+from app.deployers import _atomic_copy, _swap_static_tree, rollback  # noqa: E402
 from app.settings import settings  # noqa: E402
 
 
@@ -76,6 +77,89 @@ class BakRotationTest(unittest.TestCase):
             self.assertEqual(removed, 2)
             self.assertEqual([p.name for p in d.iterdir()],
                              ["app.jar.pre-rollback.300"])
+
+
+class StaticTreeSwapTest(unittest.TestCase):
+    """copy 模式也要原子：不留旧文件、不留临时目录、原目录另存备份。"""
+
+    def test_swap_replaces_whole_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base / "version-1"
+            (src / "assets").mkdir(parents=True)
+            (src / "index.html").write_text("new", encoding="utf-8")
+            (src / "assets" / "app.js").write_text("new js", encoding="utf-8")
+
+            web = base / "web"
+            web.mkdir()
+            (web / "index.html").write_text("old", encoding="utf-8")
+            (web / "stale.js").write_text("should be gone", encoding="utf-8")
+
+            lines: list[str] = []
+            _swap_static_tree(src, web, lines.append)
+
+            self.assertEqual((web / "index.html").read_text(encoding="utf-8"), "new")
+            self.assertEqual((web / "assets" / "app.js").read_text(encoding="utf-8"), "new js")
+            self.assertFalse((web / "stale.js").exists(), "上一版残留文件必须被带走")
+            self.assertFalse(list(base.glob("web.new-*")), "临时目录不能留在原地")
+            backups = list(base.glob("web.pre-rollback-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertTrue((backups[0] / "stale.js").exists())
+
+    def test_swap_works_when_web_root_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base / "version-1"
+            src.mkdir()
+            (src / "index.html").write_text("hello", encoding="utf-8")
+
+            web = base / "not-yet"
+            _swap_static_tree(src, web, lambda _: None)
+
+            self.assertEqual((web / "index.html").read_text(encoding="utf-8"), "hello")
+            self.assertFalse(list(base.glob("not-yet.pre-rollback-*")))
+
+    def test_metadata_file_is_not_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base / "version-1"
+            src.mkdir()
+            (src / "index.html").write_text("ok", encoding="utf-8")
+            (src / ".meta.json").write_text("{}", encoding="utf-8")
+
+            web = base / "web"
+            _swap_static_tree(src, web, lambda _: None)
+
+            self.assertTrue((web / "index.html").exists())
+            self.assertFalse((web / ".meta.json").exists())
+
+
+class DockerAvailabilityTest(unittest.TestCase):
+    def test_matches_by_id_prefix(self):
+        class Out:
+            returncode = 0
+            stdout = "abc123def4567890\nffff0000ffff0000\n"
+
+        orig = deployers.subprocess.run
+        deployers.subprocess.run = lambda *a, **k: Out()
+        try:
+            got = deployers.docker_image_available(["abc123def456", "deadbeef0000"])
+        finally:
+            deployers.subprocess.run = orig
+
+        self.assertTrue(got["abc123def456"])
+        self.assertFalse(got["deadbeef0000"])
+
+    def test_docker_error_returns_empty(self):
+        def boom(*a, **k):
+            raise FileNotFoundError("docker")
+
+        orig = deployers.subprocess.run
+        deployers.subprocess.run = boom
+        try:
+            self.assertEqual(deployers.docker_image_available(["abc123"]), {})
+        finally:
+            deployers.subprocess.run = orig
 
 
 class AtomicCopyTest(unittest.TestCase):

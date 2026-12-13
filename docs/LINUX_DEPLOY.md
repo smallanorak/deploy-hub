@@ -238,6 +238,8 @@ sudo chown -R "$USER:$USER" /var/www/xiushenji
 | 发布返回 202 但不动 | 看顶栏队列，前面有任务在执行；队列满会返回 429 |
 | 发布 409 | 服务被禁用；或分支不在允许范围 |
 | 回滚按钮不出现 | 该服务历史版本没有产物记录（artifact 为空，多为旧版本记录），重新发布一次即可 |
+| 回滚按钮置灰标「镜像已清理」 | docker 服务的旧镜像已按 `keep_count` 轮转删除；重新发布一次产生新版本，或调大 `keep_count` |
+| 静态站点更新后仍是旧内容 | copy 模式走「临时目录 + 两次 rename」，失败时线上保持旧版本；看日志里 `[static] 原目录留存为 ...` 是否出现，以及同级的 `.new-<ts>` 临时目录（会被下一轮 cleanup 清掉） |
 | webhook 没触发 | 依次看：服务是否 `enabled`、`allow_ips`、secret 是否一致、分支与 `watch_paths` 是否匹配；返回体里 error 会写明原因 |
 | webhook 401 | 签名/令牌不匹配；generic 用 `X-Deploy-Token`，GitHub 用 `X-Hub-Signature-256` |
 | webhook 413 | 请求体超过 256KB（先看 `Content-Length` 直接拒，不会读进内存），检查推送的 payload 里是否塞了大文件/全量 diff |

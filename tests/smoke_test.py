@@ -92,12 +92,18 @@ def main() -> None:
     rel = r.json()
     assert rel["rollback_supported"], rel
     targets = [x for x in rel["releases"] if not x["is_current"]]
-    if targets:
-        target = targets[0]["id"]
-        r = client.post("/api/services/demo-static/rollback", json={"target": target})
+    # keep_count 很小的服务连发两次后，上一版的版本目录可能已被轮转清理，
+    # 这时顺着列表再往前找一个还能回滚的版本，避免冒烟误报。
+    rb = None
+    target = None
+    for cand in targets[:3]:
+        r = client.post("/api/services/demo-static/rollback", json={"target": cand["id"]})
         assert r.status_code == 202, f"回滚入队失败 {r.status_code}: {r.text}"
-        rb_id = r.json()["deploy_id"]
-        rb = wait_terminal(rb_id)
+        target = cand["id"]
+        rb = wait_terminal(r.json()["deploy_id"])
+        if rb["status"] == "success" or "轮转清理" not in str(rb.get("error") or ""):
+            break
+    if target:
         assert rb["status"] == "success", rb.get("error")
         assert rb["mode"] == "rollback" and rb["parent_id"] == target
         print("回滚结果:", rb["status"], "target:", target)

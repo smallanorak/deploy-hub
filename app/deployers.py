@@ -8,8 +8,10 @@ from __future__ import annotations
 import glob
 import os
 import shutil
+import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional, Protocol
 
@@ -399,18 +401,11 @@ def deploy_static(ctx: DeployCtx) -> tuple[bool, str]:
             ctx.log(f"[static] 清理历史实体目录 {removed} 份")
         return True, f"静态文件已发布（{copied} 个文件，版本 {ctx.version_dir.name}）"
 
-    web_root.mkdir(parents=True, exist_ok=True)
-    # 跨平台：直接把版本目录内容同步到 web_root（Linux 也可改 symlink 切换）
-    for item in ctx.version_dir.iterdir():
-        target = web_root / item.name
-        if target.exists():
-            if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
-            else:
-                target.unlink(missing_ok=True)
-        shutil.copy2(item, target) if item.is_file() else shutil.copytree(item, target)
-    ctx.log(f"[static] 已同步到 {web_root}")
-    return True, f"静态文件已发布（{copied} 个文件）"
+    _swap_static_tree(ctx.version_dir, web_root, ctx.log)
+    removed = cleanup.prune_legacy_dirs(web_root, int(svc.get("keep_count", 3)), ctx.log)
+    if removed:
+        ctx.log(f"[static] 清理历史目录 {removed} 份")
+    return True, f"静态文件已发布（{copied} 个文件，已原子切换 {web_root}）"
 
 
 # ---------------- healthcheck ----------------
@@ -508,8 +503,66 @@ def _rollback_jar_release(ctx: DeployCtx, info: dict) -> tuple[bool, str]:
     return False, f"已回滚到 {release_dir.name} 但健康检查未通过（{msg}）"
 
 
+def docker_image_available(image_ids: list[str]) -> dict[str, bool]:
+    """查本地 docker 还留着哪些镜像（回滚依赖它没被 prune 掉）。
+
+    只跑一次 `docker images`，按 ID 前缀比对；docker 不可用或超时就返回空字典，
+    调用方据此保持原行为，不会把"查不到"误报成"不可回滚"。
+    """
+    ids = [i for i in {str(x).strip() for x in image_ids} if i]
+    if not ids:
+        return {}
+    try:
+        out = subprocess.run(["docker", "images", "--no-trunc", "--format", "{{.ID}}"],
+                             capture_output=True, text=True, timeout=8)
+    except Exception:
+        return {}
+    if out.returncode != 0:
+        return {}
+    have = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+    return {i: any(h.startswith(i) or i.startswith(h) for h in have) for i in ids}
+
+
+def _unique_sibling(base: Path) -> Path:
+    """同名目录已存在时补 -1/-2 后缀。
+
+    切换/备份目录名只精确到秒，同一秒内连发两次就会撞名；Windows 上往已存在的
+    目录 rename 会直接报"拒绝访问"，所以先确保目标名可用。
+    """
+    if not (base.exists() or base.is_symlink()):
+        return base
+    for i in range(1, 100):
+        cand = base.with_name(f"{base.name}-{i}")
+        if not (cand.exists() or cand.is_symlink()):
+            return cand
+    return base.with_name(f"{base.name}-{uuid.uuid4().hex[:6]}")
+
+
 def _legacy_name(web_root: Path) -> Path:
-    return web_root.with_name(f"{web_root.name}.pre-rollback-{time.strftime('%Y%m%d%H%M%S')}")
+    return _unique_sibling(
+        web_root.with_name(f"{web_root.name}.pre-rollback-{time.strftime('%Y%m%d%H%M%S')}"))
+
+
+def _swap_static_tree(source_dir: Path, web_root: Path, log) -> None:
+    """用 source_dir 整棵替换 web_root：先复制到同级临时目录，再两次 rename。
+
+    直接往 web_root 里覆盖/先清空的话，中途失败会留下半个站点甚至空站；
+    换成「临时目录 + rename」后，最坏情况只是多一个 .new-<ts> 目录，线上仍是旧内容，
+    顺带也能带走上一版残留的旧文件。
+    """
+    ts = time.strftime("%Y%m%d%H%M%S")
+    staging = _unique_sibling(web_root.with_name(f"{web_root.name}.new-{ts}"))
+    if staging.is_symlink() or staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(str(source_dir), str(staging),
+                    ignore=shutil.ignore_patterns(".meta.json"))
+    if web_root.is_symlink() or web_root.exists():
+        backup = _legacy_name(web_root)
+        os.replace(str(web_root), str(backup))
+        log(f"[static] 原目录留存为 {backup.name}")
+    os.replace(str(staging), str(web_root))
+    log(f"[static] 目录已切换 {web_root} <- {source_dir.name}")
 
 
 def _rollback_static_release(ctx: DeployCtx, info: dict) -> tuple[bool, str]:
@@ -540,20 +593,7 @@ def _rollback_static_release(ctx: DeployCtx, info: dict) -> tuple[bool, str]:
         os.replace(str(tmp_link), str(web_root))
         ctx.log(f"[rollback] 软链切回 {web_root} -> {release_dir.name}")
     else:
-        web_root.mkdir(parents=True, exist_ok=True)
-        for item in list(web_root.iterdir()):
-            if item.is_dir() and not item.is_symlink():
-                shutil.rmtree(item, ignore_errors=True)
-            else:
-                item.unlink(missing_ok=True)
-        for item in release_dir.iterdir():
-            if item.name == ".meta.json":
-                continue
-            dest = web_root / item.name
-            if item.is_dir():
-                shutil.copytree(item, dest)
-            else:
-                shutil.copy2(item, dest)
+        _swap_static_tree(release_dir, web_root, ctx.log)
         ctx.log(f"[rollback] 已用 {release_dir.name} 覆盖 {web_root}")
 
     ok, msg = wait_health(ctx)

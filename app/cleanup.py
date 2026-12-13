@@ -27,8 +27,10 @@ def prune_legacy_dirs(web_root: Path, keep: int, log: Callable[[str], None]) -> 
     """
     if not web_root.parent.exists():
         return 0
-    # legacy-*：实体目录改软链时留的；pre-rollback-*：手动回滚时留的
-    patterns = [f"{web_root.name}.legacy-*", f"{web_root.name}.pre-rollback-*"]
+    # legacy-*：实体目录改软链时留的；pre-rollback-*：回滚前另存的；
+    # new-*：copy 模式原子切换时崩在中途留下的临时目录
+    patterns = [f"{web_root.name}.legacy-*", f"{web_root.name}.pre-rollback-*",
+                f"{web_root.name}.new-*"]
     legacy: list[Path] = []
     for pattern in patterns:
         try:

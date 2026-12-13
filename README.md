@@ -18,7 +18,7 @@
 - **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色，详情抽屉看历史日志与实时面板同一套着色。
 - **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`）。
 - **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`。
-- **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 按 `keep_count` 轮转；symlink 切换留下的 `*.legacy-*` 实体目录同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
+- **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 与回滚快照 `app.jar.pre-rollback.*` 按 `keep_count` 轮转；静态目录的 `*.legacy-*`、`*.pre-rollback-*`、`*.new-*` 同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
 - **多通知渠道**：`server.notify_channels` 可配多条（飞书 / 钉钉 / 企微 / Slack / 通用 JSON），逐条独立发送，单条失败不影响其它渠道、更不影响发布；支持飞书、钉钉的加签校验。旧的 `notify_webhook` 仍可用，等价于一条通用渠道。配完可用顶栏「通知自检」一键验证：逐渠道显示送达与否、HTTP 状态、耗时和失败原因（飞书/钉钉的 `code` 报错也能识别，不只是看 HTTP 200）。
 - **身份与审计**：`server.users` 配置 `viewer` / `operator` / `admin` 三档令牌；viewer 只读，operator 可发布、取消、回滚，admin 还能改服务配置、重载配置、删服务；不配 users 时退回「单 token = admin」。发布、取消、回滚、配置变更、webhook 收发全部写 `audit_log`（含操作人与来源 IP），保留 90 天且至少 2000 条。
 - **可选 Bearer 令牌**：设置 `DEPLOY_HUB_TOKEN` 或 `server.users` 后，API 与页面请求需带 `Authorization: Bearer <token>`；`DEPLOY_HUB_TOKEN` 始终视为 admin，避免 users 配坏后彻底进不去。
@@ -96,6 +96,7 @@ python -m unittest tests.test_queue_rollback -v  # 队列去重/上限/取消、
 | `docker.up_command` | `docker compose -f ... up -d --build` |
 | `docker.image_patterns` | 镜像轮转匹配前缀，如 `faq/server:*` |
 | `static.source_dir` / `static.include` / `static.web_root` | 静态拷贝规则与目标目录 |
+| `static.strategy` | `symlink`：版本目录 + 原子软链（推荐，回滚零拷贝）；`copy`：整棵目录原子切换——先复制到同级 `.new-<ts>`，再两次 rename，失败不会留空站，上一版另存 `.pre-rollback-<ts>` |
 | `healthcheck.url` | 留空跳过；`expect_status` 可单值或列表 |
 | `webhook.enabled` | `true` 才接收自动发布；默认关闭 |
 | `webhook.provider` | `github` / `gitee` / `gitlab` / `generic`，决定用哪个签名头 |
@@ -193,7 +194,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | POST | `/api/services/{name}/deploy` | 触发发布并入队，body `{"reason":"手动触发","branch":"develop"}`；返回 `202 {deploy_id, queued, position, ahead}`，同提交重复返回 200 `{duplicate:true}`，队列满 429，禁用 409，分支非法 422 |
 | GET | `/api/queue` | 队列快照：`queue_max` / 当前执行 / 等待项（含位置与已等待秒数） |
 | POST | `/api/deploys/{id}/cancel` | 取消：排队项直接摘除，运行中置中断信号 |
-| GET | `/api/services/{name}/releases` | 可回滚版本列表（成功且有产物），标出当前线上版本 |
+| GET | `/api/services/{name}/releases` | 可回滚版本列表（成功且有产物），标出当前线上版本；docker 服务额外带 `available`，镜像已被轮转清理的版本标为不可回滚 |
 | POST | `/api/services/{name}/rollback` | 回滚，body `{"target":"previous"}` 或某个 `deploy_id`；跳过构建直接还原产物并重启 |
 | POST | `/api/hooks/{name}` | 自动发布入口（不带 Bearer，靠签名自证） |
 | GET | `/api/deploys?limit=20&offset=0&service=` | 历史记录，按时间倒序分页；`limit` 上限 200 |
