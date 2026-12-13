@@ -277,6 +277,8 @@
     var resp;
     try {
       resp = await fetch(url, opts);
+    } catch (e) {
+      throw new Error(friendlyError(e));
     } finally {
       clearTimeout(timer);
     }
@@ -390,9 +392,19 @@
       // 5 秒一轮的轮询，断网时不能每轮都弹一次提示：只报第一次，恢复后重置
       if (!state.metaError) {
         state.metaError = true;
-        toast(e.message, "error");
+        toast(friendlyError(e), "error");
       }
     }
+  }
+
+  // 浏览器网络层异常（断网、服务没起、反代 502）统一说人话，别把 Failed to fetch 直接抛给用户
+  function friendlyError(e) {
+    var msg = (e && e.message) || String(e || "");
+    if (/abort/i.test(msg)) return "请求超时（30 秒没响应），检查网络或服务状态";
+    if (/Failed to fetch|NetworkError|load failed|fetch failed/i.test(msg)) {
+      return "连不上 deploy-hub：服务可能没启动，或网络/反向代理断了";
+    }
+    return msg;
   }
 
   // ---------- 队列面板 ----------
@@ -770,9 +782,11 @@
     }
 
     // 进行中：先回填已产生的日志（events 流只推订阅之后的事件），再订阅增量
+    var prefilled = 0;
     try {
       var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId) + "/log");
       appendLog(typeof log === "string" ? log : "");
+      prefilled = (state.active.lines || []).length;
     } catch (e) { /* 日志可能尚未生成 */ }
 
     await refreshActiveDetail();
@@ -781,13 +795,15 @@
     state.active.pollTimer = setInterval(refreshActiveDetail, 3000);
 
     // 订阅 SSE（fetch + ReadableStream，便于携带 Authorization 头）
+    // 带上已回填的行数：发布很快时订阅到的可能已是终态任务，后端会整段回放，
+    // 不跳过已回填部分界面就会出现两份同样的日志。
     streamDeploy(deployId, {
       onLine: appendLog,
       onCommit: function (c) { if (c) appendLog("[commit] " + c); },
       onStep: function () { refreshActiveDetail(true); },
       onDone: function (info) { finishActive(info.status, info.commit, info.error); },
       onFailed: function (info) { finishActive(info.status || "failed", info.commit, info.error); }
-    }).catch(function (e) {
+    }, prefilled).catch(function (e) {
       appendLog("[stream] 日志流中断：" + e.message);
     });
 
@@ -985,8 +1001,9 @@
   }
 
   // SSE 解析（fetch 流式读取，兼容 Authorization 头）
-  async function streamDeploy(deployId, handlers) {
-    var resp = await fetch("/api/deploys/" + encodeURIComponent(deployId) + "/stream", {
+  async function streamDeploy(deployId, handlers, offset) {
+    var qs = offset > 0 ? "?offset=" + offset : "";
+    var resp = await fetch("/api/deploys/" + encodeURIComponent(deployId) + "/stream" + qs, {
       headers: authHeaders()
     });
     if (!resp.ok) throw new Error("日志流请求失败 HTTP " + resp.status);
@@ -1248,6 +1265,14 @@ function findService(name) {
         btn.addEventListener("click", function () { rollbackTo(name, r.id); });
         els.releasesList.appendChild(row);
       });
+      // 版本很多但镜像已被保留策略轮转清理时，整页按钮都是灰的，得说清楚为什么
+      if (!els.releasesList.querySelector("button:not([disabled])")) {
+        var hint = document.createElement("p");
+        hint.className = "empty-hint";
+        hint.textContent = data.releases.length +
+          " 个版本都不可回滚（当前线上无需回滚，或镜像已按保留数清理）；重新发布一次即可恢复可回滚状态。";
+        els.releasesList.appendChild(hint);
+      }
     } catch (e) {
       els.releasesList.innerHTML = '<p class="empty-hint">加载失败：' + esc(e.message) + "</p>";
     }

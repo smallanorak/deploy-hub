@@ -22,6 +22,7 @@
 - **重启自愈**：进程被 kill / 重启时，库里残留的 `running`、`queued` 记录会在下次启动时统一标成失败（错误信息写明「服务重启导致任务中断」），界面不会永远挂着一个点不动的「进行中」。
 - **命令超时**：每条命令有硬超时（`build.timeout_sec`，默认 1800 秒），超时杀掉整棵进程树并让任务失败，卡死的编译不会永久占住唯一的 worker；git 操作另有 600 秒上限。
 - **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`；≤640px 时历史表自动变成「一行一张卡」，手机上不用横向拖表格。
+- **移动端可用**：同一套 H5 覆盖 Chromium / Firefox / WebKit 三内核与 280~1920px 视口；320px 起历史筛选工具栏自动换行不溢出，iOS 加到主屏带主题色与标题（`theme-color`、`apple-mobile-web-app-*`），微信内置浏览器与安卓 WebView 均已实测发布、回滚主路径；断网时提示「连不上 deploy-hub」而不是英文 `Failed to fetch`。
 - **版本轮转**：jar/static 按目录保留最近 N 份；`install_dir` 里的 `app.jar.bak.*` 与回滚快照 `app.jar.pre-rollback.*` 按 `keep_count` 轮转；静态目录的 `*.legacy-*`、`*.pre-rollback-*`、`*.new-*` 同样按 `keep_count` 清理；docker 镜像按标签保留最近 N 个；发布日志按天数清理（默认 14 天，至少留 50 份）。
 - **多通知渠道**：`server.notify_channels` 可配多条（飞书 / 钉钉 / 企微 / Slack / 通用 JSON），逐条独立发送，单条失败不影响其它渠道、更不影响发布；支持飞书、钉钉的加签校验。旧的 `notify_webhook` 仍可用，等价于一条通用渠道。配完可用顶栏「通知自检」一键验证：逐渠道显示送达与否、HTTP 状态、耗时和失败原因（飞书/钉钉的 `code` 报错也能识别，不只是看 HTTP 200）。
 - **身份与审计**：`server.users` 配置 `viewer` / `operator` / `admin` 三档令牌；viewer 只读，operator 可发布、取消、回滚，admin 还能改服务配置、重载配置、删服务；不配 users 时退回「单 token = admin」。发布、取消、回滚、配置变更、webhook 收发全部写 `audit_log`（含操作人与来源 IP），保留 90 天且至少 2000 条。同一来源 IP 5 分钟内连续 30 次令牌错误会被锁 5 分钟（HTTP 429），挡掉令牌爆破和审计表灌水。
@@ -80,6 +81,7 @@ python -m unittest tests.test_deploy_ops -v      # 备份轮转、原子替换�
 python -m unittest tests.test_webhook -v         # 签名、事件解析、分支/路径过滤
 python -m unittest tests.test_queue_rollback -v  # 队列去重/上限/取消、三种形态回滚
 python -m unittest tests.test_history -v         # 历史筛选：状态/关键字/时间范围与时区边界
+python -m unittest tests.test_stream_offset -v   # SSE 回放按 offset 切片，避免日志重复
 ```
 
 ## 服务配置
@@ -207,7 +209,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/deploys?limit=20&offset=0&service=&status=&q=&since=&until=` | 历史记录，按时间倒序分页；`limit` 上限 200；`status` 取 `queued/running/success/failed/cancelled`；`q` 匹配 commit/触发方式/操作人/服务名；`since`、`until` 为 ISO 时间闭区间 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
 | GET | `/api/deploys/{id}/log` | 全量日志纯文本 |
-| GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `step` / `done` / `failed` |
+| GET | `/api/deploys/{id}/stream?offset=N` | SSE：`line` / `commit` / `step` / `done` / `failed`。任务已结束时整段回放日志后收尾；`offset` 为前端已回填的行数，后端只补后面的行，避免界面出现重复日志 |
 | GET | `/api/audit?limit=50&offset=0&actor=&action=` | 审计日志（仅 admin） |
 | GET | `/api/notify` | 已配置的通知渠道（地址打码、是否加签）与默认策略 |
 | POST | `/api/notify/test?only=feishu,wecom` | 通知自检：给每个渠道各发一条测试消息，返回逐条 `{type,url,ok,status,ms,detail}`（仅 admin） |

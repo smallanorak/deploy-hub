@@ -70,6 +70,19 @@ LOG_TAIL_LINES = 5000
 LOG_TAIL_BYTES = 2_000_000
 
 
+def _stream_slice(lines: list[str], truncated: bool, skip: int) -> list[str]:
+    """SSE 回放时按前端已拉到的行数切一段。
+
+    日志被截断过时行号对不上（前端拿到的第一行是"仅显示最后 N 行"的提示），
+    这种情况下宁可整段重放，也不能按 offset 切错行。
+    """
+    if truncated:
+        return [f"（日志过长，仅回放最后 {len(lines)} 行）", *lines]
+    if skip <= 0:
+        return list(lines)
+    return lines[skip:]
+
+
 def _read_log_tail(path, max_lines: int = LOG_TAIL_LINES,
                    max_bytes: int = LOG_TAIL_BYTES) -> tuple[list[str], bool]:
     """只取日志尾部，返回 (行列表, 是否被截断)。"""
@@ -512,7 +525,7 @@ def deploy_log(deploy_id: str, _: User = Depends(VIEWER)):
 
 
 @app.get("/api/deploys/{deploy_id}/stream")
-async def deploy_stream(deploy_id: str, _: User = Depends(VIEWER)):
+async def deploy_stream(deploy_id: str, offset: int = 0, _: User = Depends(VIEWER)):
     import json
 
     row = db.get_deploy(deploy_id)
@@ -520,19 +533,33 @@ async def deploy_stream(deploy_id: str, _: User = Depends(VIEWER)):
         # 不存在的 id 直接 404；否则 SSE 会挂着一个永不发数据的连接
         raise HTTPException(404, "发布记录不存在")
 
+    # offset = 前端已经拉到内存里的日志行数：多端/窄带下前端会先 GET /log 补齐，
+    # 若整段日志再回放一遍，界面里就会出现两份一样的行（发布太快时必然复现）。
+    skip = max(0, offset)
+    path = db.log_path(deploy_id)
+
+    def replay_lines() -> list[str]:
+        """按 offset 切出需要补发的行；读盘失败就当没有日志。"""
+        if not path.exists():
+            return []
+        try:
+            lines, truncated = _read_log_tail(path)
+        except OSError:
+            return []
+        return _stream_slice(lines, truncated, skip)
+
     async def gen():
         # 已结束的历史任务：直接回放日志后收尾，不再空等
         if row["status"] in ("success", "failed", "cancelled"):
-            path = db.log_path(deploy_id)
-            if path.exists():
-                lines, truncated = _read_log_tail(path)
-                if truncated:
-                    lines = [f"（日志过长，仅回放最后 {LOG_TAIL_LINES} 行）", *lines]
-                for line in lines:
-                    yield f"event: line\ndata: {json.dumps(line, ensure_ascii=False)}\n\n"
+            for line in replay_lines():
+                yield f"event: line\ndata: {json.dumps(line, ensure_ascii=False)}\n\n"
             yield (f"event: { 'done' if row['status'] == 'success' else 'failed' }\n"
                    f"data: {json.dumps({'status': row['status'], 'commit': row.get('commit'), 'error': row.get('error')}, ensure_ascii=False)}\n\n")
             return
+        # 还在跑：把前端补齐之后新落盘的行先补一遍，再转增量事件
+        if skip:
+            for line in replay_lines():
+                yield f"event: line\ndata: {json.dumps(line, ensure_ascii=False)}\n\n"
         async for item in events.stream(deploy_id):
             yield f"event: {item['event']}\ndata: {json.dumps(item['data'], ensure_ascii=False)}\n\n"
 
