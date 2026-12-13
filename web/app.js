@@ -51,6 +51,7 @@
   var state = {
     meta: null,
     services: [],
+    queue: [],             // 队列明细（meta.queue），点顶栏「排队 N」看
     user: null,            // { name, role }，匿名时为 null
     active: null,          // { deployId, serviceName, esReader, pollTimer, done }
     detailTab: "steps",
@@ -63,6 +64,7 @@
     engineSig: null,        // 引擎状态签名：变化时顺带刷新卡片与历史（别人触发的发布）
     historyLimit: 20,      // 历史表分页：首屏 20 条，点「加载更多」每次 +20
     historyHasMore: false,
+    historyRange: "",      // "" | "today" | "week"，对应工具栏两个时间 chip
     historyLoading: false
   };
 
@@ -80,6 +82,12 @@
     currentDeployWrap: $("current-deploy-wrap"),
     currentDeployId: $("current-deploy-id"),
     queueChip: $("queue-chip"),
+    queuePanel: $("queue-panel"),
+    queueList: $("queue-list"),
+    queuePanelMeta: $("queue-panel-meta"),
+    logFilter: $("log-filter"),
+    logOnlyErrors: $("log-only-errors"),
+    logFilterCount: $("log-filter-count"),
     userChip: $("user-chip"),
     auditOpen: $("audit-open"),
     notifyOpen: $("notify-open"),
@@ -120,6 +128,9 @@
     historyFilter: $("history-service-filter"),
     historyStatus: $("history-status-filter"),
     historyQ: $("history-q"),
+    historyFailedChip: $("history-failed-chip"),
+    historyToday: $("history-today"),
+    historyWeek: $("history-week"),
     refreshHistory: $("refresh-history"),
     historyFoot: $("history-foot"),
     historyCount: $("history-count"),
@@ -312,10 +323,13 @@
       if (meta.queue_len > 0) {
         els.queueChip.hidden = false;
         els.queueChip.textContent = "排队 " + meta.queue_len;
-        els.queueChip.title = "等待中的发布 " + meta.queue_len + " 个（上限 " + (meta.queue_max || "-") + "）";
+        els.queueChip.title = "点开查看队列明细（上限 " + (meta.queue_max || "-") + "）";
       } else {
         els.queueChip.hidden = true;
+        els.queuePanel.hidden = true;
       }
+      state.queue = meta.queue || [];
+      if (!els.queuePanel.hidden) renderQueuePanel();
       state.user = meta.user || null;
       if (state.user) {
         els.userChip.hidden = false;
@@ -367,6 +381,54 @@
     }
   }
 
+  // ---------- 队列面板 ----------
+  function renderQueuePanel() {
+    var q = state.queue || [];
+    els.queuePanelMeta.textContent = q.length
+      ? (q.length + " 个等待 · 上限 " + ((state.meta && state.meta.queue_max) || "—"))
+      : "";
+    els.queueList.innerHTML = "";
+    if (!q.length) {
+      els.queueList.innerHTML = '<p class="muted queue-empty">队列已空</p>';
+      return;
+    }
+    q.forEach(function (item) {
+      var row = document.createElement("div");
+      row.className = "queue-row";
+      row.innerHTML =
+        '<span class="queue-pos">' + esc(item.position) + "</span>" +
+        '<span class="queue-main"><b>' + esc(item.service) + "</b>" +
+        '<code class="chip">' + esc(item.branch || "—") + "</code>" +
+        '<span class="muted">' + esc(item.actor || item.trigger || "") + "</span></span>" +
+        '<span class="muted queue-wait" title="已等待">' + esc(item.waited_sec) + "s</span>";
+      if (canDo("operator")) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-ghost btn-small";
+        btn.textContent = "撤销";
+        btn.addEventListener("click", async function () {
+          btn.disabled = true;
+          try {
+            await apiFetch("POST", "/api/deploys/" + encodeURIComponent(item.deploy_id) + "/cancel");
+            toast("已撤销排队中的发布：" + item.service, "info");
+            loadMeta(); loadServices(); loadHistory(true);
+          } catch (e) {
+            toast(e.message, "error");
+            btn.disabled = false;
+          }
+        });
+        row.appendChild(btn);
+      }
+      els.queueList.appendChild(row);
+    });
+  }
+
+  function toggleQueuePanel() {
+    if (els.queueChip.hidden) return;
+    els.queuePanel.hidden = !els.queuePanel.hidden;
+    if (!els.queuePanel.hidden) renderQueuePanel();
+  }
+
   // ---------- 服务列表 ----------
   async function loadServices() {
     try {
@@ -407,11 +469,30 @@
       card.className = "card" + (svc.enabled === false ? " disabled" : "");
 
       var last = svc.last_deploy;
+      // 本次耗时和同服务近 5 次中位数比：明显偏慢时标出来，不用自己去翻历史
+      var durHtml = "";
+      if (last && last.duration_ms) {
+        var typical = svc.typical_ms;
+        var slow = typical && last.duration_ms > typical * 1.8 && last.duration_ms - typical > 3000;
+        durHtml = ' <span class="muted' + (slow ? " dur-slow" : "") + '"' +
+          (typical ? ' title="近 5 次成功发布的中位数 ' + esc(fmtDuration(typical)) + '"' : "") +
+          ">" + esc(fmtDuration(last.duration_ms)) +
+          (typical ? "（通常 " + esc(fmtDuration(typical)) + "）" : "") + "</span>";
+      }
       var lastHtml = last
         ? statusBadge(last.status) +
           '<span class="muted" title="' + esc(fmtTime(last.finished_at)) + '">' +
-          esc(fmtRelative(last.finished_at)) + "</span>"
+          esc(fmtRelative(last.finished_at)) + "</span>" + durHtml
         : '<span class="muted">尚未发布</span>';
+
+      // 线上当前版本：最近一次成功发布（含回滚），失败的发布不影响线上
+      var cur = svc.current;
+      var curHtml = cur
+        ? '<div class="card-current" title="' + esc(fmtTime(cur.finished_at)) + '">当前 ' +
+          '<code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
+          (cur.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "") +
+          ' <span class="muted">· ' + esc(fmtRelative(cur.finished_at)) + "</span></div>"
+        : '<div class="card-current muted">当前版本未知</div>';
 
       if (last && last.status) card.className += " card--" + last.status;
 
@@ -460,7 +541,8 @@
             (svc.keep_count != null ? esc(svc.keep_count) + " 份" : "—") + "</dd></div>" +
         "</dl>" +
         actHtml +
-        '<div class="card-last">最近发布：' + lastHtml + "</div>" +
+        '<div class="card-versions">' + curHtml +
+          '<div class="card-last">最近发布：' + lastHtml + "</div></div>" +
         '<div class="card-actions">' + actionsHtml + "</div>" +
         '<div class="card-config" hidden></div>';
 
@@ -646,7 +728,7 @@
   // ---------- 进行中面板（实时日志 + 步骤） ----------
   async function openActivePanel(deployId, serviceName) {
     if (state.active) closeActivePanel(false);
-    state.active = { deployId: deployId, serviceName: serviceName, done: false };
+    state.active = { deployId: deployId, serviceName: serviceName, done: false, lines: [] };
 
     els.activeSection.hidden = false;
     els.activeBanner.hidden = true;
@@ -704,6 +786,7 @@
     try {
       var log = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(state.active.deployId) + "/log");
       els.activeLog.textContent = "";
+      if (state.active) state.active.lines = [];
       appendLog(typeof log === "string" ? log : "");
     } catch (e) { /* 忽略 */ }
   }
@@ -766,7 +849,7 @@
   }
 
   // 单行日志着色：阶段行/错误/stderr/阶段标签/普通输出
-  function buildLogNode(ln) {
+  function buildLogNode(ln, kw) {
     var div = document.createElement("div");
     div.className = "log-line";
     if (/^=====/.test(ln)) {
@@ -787,7 +870,34 @@
         div.textContent = ln;
       }
     }
+    if (kw) highlightNode(div, kw);
     return div;
+  }
+
+  // 把命中的关键字包成 <mark>，不动原有着色（只在文本节点里切）
+  function highlightNode(node, kw) {
+    if (!kw) return;
+    var walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, null);
+    var texts = [];
+    while (walker.nextNode()) texts.push(walker.currentNode);
+    texts.forEach(function (t) {
+      var val = t.nodeValue || "";
+      var lower = val.toLowerCase();
+      var idx = lower.indexOf(kw);
+      if (idx < 0) return;
+      var frag = document.createDocumentFragment();
+      var start = 0;
+      while (idx >= 0) {
+        if (idx > start) frag.appendChild(document.createTextNode(val.slice(start, idx)));
+        var mk = document.createElement("mark");
+        mk.textContent = val.slice(idx, idx + kw.length);
+        frag.appendChild(mk);
+        start = idx + kw.length;
+        idx = lower.indexOf(kw, start);
+      }
+      if (start < val.length) frag.appendChild(document.createTextNode(val.slice(start)));
+      t.parentNode.replaceChild(frag, t);
+    });
   }
 
   // 全量渲染（详情抽屉里看历史日志时用，和实时面板保持同一套着色）
@@ -801,10 +911,58 @@
 
   function appendLog(text) {
     if (!text) return;
+    if (!state.active) return;
+    if (!state.active.lines) state.active.lines = [];
+    var f = logFilterState();
+    var frag = document.createDocumentFragment();
+    var shown = 0;
     String(text).split("\n").forEach(function (ln) {
       if (ln === "") return;
-      els.activeLog.appendChild(buildLogNode(ln));
+      state.active.lines.push(ln);
+      if (lineVisible(ln, f)) { frag.appendChild(buildLogNode(ln, f.kw)); shown++; }
     });
+    els.activeLog.appendChild(frag);
+    updateLogFilterCount(f, shown);
+    autoScroll(els.activeLog);
+  }
+
+  // 日志筛选：只看错误 + 关键字（关键字命中会高亮）
+  function logFilterState() {
+    return {
+      kw: (els.logFilter.value || "").trim().toLowerCase(),
+      errorsOnly: !!els.logOnlyErrors.checked
+    };
+  }
+
+  var LOG_ERROR_RE = /^\[error\]|Exception|Traceback|失败|ERROR|FATAL|command failed/i;
+  function lineVisible(ln, f) {
+    if (f.errorsOnly && !LOG_ERROR_RE.test(ln)) return false;
+    if (f.kw && ln.toLowerCase().indexOf(f.kw) < 0) return false;
+    return true;
+  }
+
+  function updateLogFilterCount(f, shown) {
+    var total = (state.active && state.active.lines && state.active.lines.length) || 0;
+    if (!f.kw && !f.errorsOnly) {
+      els.logFilterCount.textContent = "";
+      return;
+    }
+    els.logFilterCount.textContent = "命中 " + shown + " / " + total + " 行";
+  }
+
+  // 筛选条件变化时按原始行重刷一次（保留全部原始内容，不清空）
+  function applyLogFilter() {
+    if (!state.active) return;
+    var lines = state.active.lines || [];
+    var f = logFilterState();
+    els.activeLog.innerHTML = "";
+    var frag = document.createDocumentFragment();
+    var shown = 0;
+    lines.forEach(function (ln) {
+      if (lineVisible(ln, f)) { frag.appendChild(buildLogNode(ln, f.kw)); shown++; }
+    });
+    els.activeLog.appendChild(frag);
+    updateLogFilterCount(f, shown);
     autoScroll(els.activeLog);
   }
 
@@ -869,6 +1027,22 @@
   }
 
   // ---------- 历史记录 ----------
+  // 时间快捷筛选：今天 / 近 7 天，换算成本地时间边界传给 since/until
+  function isoLocal(d) {
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+      "T" + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+
+  function historyRange() {
+    var r = state.historyRange;
+    if (!r) return {};
+    var now = new Date();
+    var start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (r === "week") start.setDate(start.getDate() - 6);
+    return { since: isoLocal(start), until: r === "today" ? undefined : isoLocal(now) };
+  }
+
   async function loadHistory(reset) {
     if (state.historyLoading) return;
     if (reset) state.historyLimit = 20;
@@ -876,11 +1050,14 @@
     var svc = els.historyFilter.value;
     var status = els.historyStatus.value;
     var keyword = (els.historyQ.value || "").trim();
+    var range = historyRange();
     // 多取一条：返回条数超出 limit 说明还有更早的记录，按钮才显示
     var url = "/api/deploys?limit=" + (state.historyLimit + 1) +
       (svc ? "&service=" + encodeURIComponent(svc) : "") +
       (status ? "&status=" + encodeURIComponent(status) : "") +
-      (keyword ? "&q=" + encodeURIComponent(keyword) : "");
+      (keyword ? "&q=" + encodeURIComponent(keyword) : "") +
+      (range.since ? "&since=" + encodeURIComponent(range.since) : "") +
+      (range.until ? "&until=" + encodeURIComponent(range.until) : "");
     try {
       var list = (await apiFetch("GET", url)) || [];
       state.historyHasMore = list.length > state.historyLimit;
@@ -907,7 +1084,7 @@
     els.historyMore.hidden = !state.historyHasMore;
 
     if (!list.length) {
-      els.historyBody.innerHTML = '<tr><td colspan="8" class="empty-hint">暂无发布记录，触发一次发布后这里会出现结果</td></tr>';
+      els.historyBody.innerHTML = '<tr><td colspan="8" class="empty-hint">还没有发布记录，点上面的「发布」试试</td></tr>';
       return;
     }
     els.historyBody.innerHTML = "";
@@ -936,13 +1113,33 @@
           esc(fmtDuration(d.duration_ms)) + "</td>" +
         '<td class="err-cell" data-label="错误" title="' + esc(d.error || "") + '">' + esc(d.error || "") + "</td>";
       tr.addEventListener("click", function () { openDetail(d.id); });
+      // 键盘也能进详情：tab 到行上，回车/空格触发（读屏按 role=button 播报）
+      tr.tabIndex = 0;
+      tr.setAttribute("role", "button");
+      tr.setAttribute("aria-label",
+        "查看发布详情：" + d.service_name + " " + (d.branch || "") + " " + (d.status || ""));
+      tr.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openDetail(d.id);
+        }
+      });
       els.historyBody.appendChild(tr);
     });
   }
 
   // ---------- 详情抽屉 ----------
+  function closeDetail() {
+    els.detailDrawer.hidden = true;
+    var back = state.detailReturnFocus;
+    state.detailReturnFocus = null;
+    if (back && back.focus) { try { back.focus(); } catch (e) { /* 行已被重绘 */ } }
+  }
+
   async function openDetail(deployId) {
     els.detailDrawer.hidden = false;
+    state.detailReturnFocus = document.activeElement;
+    els.detailClose.focus();
     els.detailTitle.textContent = "发布详情";
     els.detailMeta.innerHTML = "加载中…";
     els.tabSteps.innerHTML = "";
@@ -1179,6 +1376,31 @@ function findService(name) {
     els.refreshHistory.addEventListener("click", function () { loadHistory(true); });
     els.historyFilter.addEventListener("change", function () { loadHistory(true); });
     els.historyStatus.addEventListener("change", function () { loadHistory(true); });
+
+    // 「仅看失败」chip 和状态下拉是同一个条件，点 chip 时把下拉同步过去
+    els.historyFailedChip.addEventListener("click", function () {
+      var on = els.historyStatus.value !== "failed";
+      els.historyStatus.value = on ? "failed" : "";
+      els.historyFailedChip.classList.toggle("is-on", on);
+      els.historyFailedChip.setAttribute("aria-pressed", on ? "true" : "false");
+      loadHistory(true);
+    });
+    els.historyStatus.addEventListener("change", function () {
+      els.historyFailedChip.classList.toggle("is-on", els.historyStatus.value === "failed");
+    });
+
+    // 时间 chip：今天 / 近 7 天，再点一次取消
+    function setRange(range, btn) {
+      state.historyRange = state.historyRange === range ? "" : range;
+      [els.historyToday, els.historyWeek].forEach(function (b) {
+        var on = b === btn && state.historyRange === range;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      loadHistory(true);
+    }
+    els.historyToday.addEventListener("click", function () { setRange("today", els.historyToday); });
+    els.historyWeek.addEventListener("click", function () { setRange("week", els.historyWeek); });
     // 输入框做 300ms 去抖，避免每敲一个字都打一次接口
     var qTimer = null;
     els.historyQ.addEventListener("input", function () {
@@ -1207,9 +1429,40 @@ function findService(name) {
     els.closeActive.addEventListener("click", function () { closeActivePanel(true); });
     els.cancelDeploy.addEventListener("click", cancelActive);
 
-    els.detailClose.addEventListener("click", function () { els.detailDrawer.hidden = true; });
+    els.queueChip.addEventListener("click", function (e) {
+      e.stopPropagation();
+      toggleQueuePanel();
+    });
+    els.queuePanel.addEventListener("click", function (e) { e.stopPropagation(); });
+    document.addEventListener("click", function () {
+      if (!els.queuePanel.hidden) els.queuePanel.hidden = true;
+    });
+
+    // 日志筛选：输入 250ms 去抖，勾选即时生效
+    var logFilterTimer = null;
+    els.logFilter.addEventListener("input", function () {
+      if (logFilterTimer) clearTimeout(logFilterTimer);
+      logFilterTimer = setTimeout(applyLogFilter, 250);
+    });
+    els.logOnlyErrors.addEventListener("change", applyLogFilter);
+
+    els.detailClose.addEventListener("click", closeDetail);
     els.detailDrawer.addEventListener("click", function (e) {
-      if (e.target === els.detailDrawer) els.detailDrawer.hidden = true;
+      if (e.target === els.detailDrawer) closeDetail();
+    });
+    // Esc 关闭抽屉，焦点回到进来时那一行
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !els.detailDrawer.hidden) closeDetail();
+    });
+    // 抽屉内 Tab 循环，焦点不跑到背后的页面上
+    els.detailDrawer.addEventListener("keydown", function (e) {
+      if (e.key !== "Tab") return;
+      var nodes = els.detailDrawer.querySelectorAll(
+        'button:not([disabled]), [href], input, select, textarea, [tabindex="0"]');
+      if (!nodes.length) return;
+      var first = nodes[0], last = nodes[nodes.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     });
 
     els.releasesClose.addEventListener("click", function () { els.releasesModal.hidden = true; });

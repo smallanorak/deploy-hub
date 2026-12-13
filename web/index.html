@@ -22,7 +22,15 @@
         <span class="dot" id="engine-dot"></span>
         <span id="engine-text">加载中…</span>
       </span>
-      <span class="queue-chip" id="queue-chip" hidden title="等待中的发布"></span>
+      <span class="queue-chip" id="queue-chip" hidden title="等待中的发布">排队中</span>
+      <div class="queue-panel" id="queue-panel" hidden>
+        <div class="queue-panel-head">
+          <strong>发布队列</strong>
+          <span class="muted" id="queue-panel-meta"></span>
+        </div>
+        <div class="queue-list" id="queue-list"></div>
+        <p class="queue-tip muted">同一时间只跑一个任务；排队中的可以撤销，正在跑的到实时面板点「取消发布」。</p>
+      </div>
       <span class="current-deploy" id="current-deploy-wrap" hidden>
         当前发布：<code id="current-deploy-id"></code>
       </span>
@@ -79,7 +87,13 @@
       <div class="log-panel">
         <div class="log-head">
           <span class="log-title">实时日志</span>
-          <span class="log-hint">按阶段分组输出</span>
+          <div class="log-tools">
+            <input type="search" id="log-filter" class="log-filter" placeholder="筛选关键字" autocomplete="off" />
+            <label class="log-errors-toggle" title="只显示 error / 失败 / 异常行">
+              <input type="checkbox" id="log-only-errors" /> 只看错误
+            </label>
+            <span class="log-hint" id="log-filter-count"></span>
+          </div>
         </div>
         <div id="active-log" class="log-body"></div>
       </div>
@@ -95,6 +109,10 @@
         <div class="section-actions">
           <input type="search" id="history-q" class="input input-small"
                  placeholder="搜 commit / 操作人" autocomplete="off" />
+          <button type="button" id="history-failed-chip" class="chip-toggle"
+                  title="只看失败的发布">仅看失败</button>
+          <button type="button" id="history-today" class="chip-toggle" title="只看今天">今天</button>
+          <button type="button" id="history-week" class="chip-toggle" title="只看近 7 天">近 7 天</button>
           <select id="history-status-filter" class="select select-small">
             <option value="">全部状态</option>
             <option value="success">成功</option>
@@ -153,11 +171,11 @@
   </div>
 
   <!-- 历史详情抽屉 -->
-  <div class="drawer-mask" id="detail-drawer" hidden>
+  <div class="drawer-mask" id="detail-drawer" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title">
     <aside class="drawer">
       <div class="drawer-head">
         <h3 id="detail-title">发布详情</h3>
-        <button type="button" id="detail-close" class="btn btn-ghost btn-small">关闭</button>
+        <button type="button" id="detail-close" class="btn btn-ghost btn-small" aria-label="关闭发布详情">关闭</button>
       </div>
       <div class="drawer-meta" id="detail-meta"></div>
       <div class="drawer-actions" id="detail-actions" hidden></div>

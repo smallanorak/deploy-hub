@@ -15,8 +15,10 @@
 - **发布前预检**：构建之前先查目标目录是否可写、systemd 单元是否存在、磁盘余量是否够新包的三倍，权限/路径问题 1 秒内暴露，不用等构建完才失败。
 - **原子落包**：jar 先写同目录临时文件再 `os.replace`，不会出现「写了 20MB 的半包」；属主异常时给出可直接执行的 `chown` 提示。
 - **失败自动回滚 + 手动回滚**：健康检查不通过时用上一版 `app.jar.bak.*` 还原并重启，回滚结果单独记一条 `rollback` 步骤；也可以从「版本」列表把任一历史成功版本再发一遍——回滚模式跳过 checkout/build，直接把产物还原并重启，当前版本先另存为 `*.pre-rollback.*`。
-- **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色，详情抽屉看历史日志与实时面板同一套着色。日志读取只取尾部（最后 5000 行 / 2MB），几十 MB 的 Maven 日志不会把进程内存打满。
-- **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`），支持按服务、状态、commit/操作人关键字筛选。
+- **服务面板先说清"线上是什么"**：每张卡片显示线上当前版本（最近一次成功发布，回滚会标出来）、最近一次发布的结果与相对时间，以及本次耗时和该服务近 5 次成功发布中位数的对比（明显偏慢标红），不用点进「版本」再猜。
+- **队列可见可撤**：顶栏「排队 N」点开是队列明细——第几位、哪个服务、哪个分支、谁触发的、已经等了多少秒；operator 可以直接撤销排队中的任务，正在跑的仍在实时面板里取消。
+- **实时日志**：SSE 逐行回显；历史任务先回放全量日志再收尾。日志按阶段分隔着色，`[error]`/`[stderr]` 单独标色，详情抽屉看历史日志与实时面板同一套着色。日志读取只取尾部（最后 5000 行 / 2MB），几十 MB 的 Maven 日志不会把进程内存打满。实时面板支持关键字筛选（命中高亮）和「只看错误」开关，几千行里找一处异常不用肉眼扫。
+- **发布记录**：SQLite 存发布主表 + 步骤表，日志全文写 `data/logs/<id>.log`；历史列表按 20 条分页，「加载更多」增量拉取（`limit` + `offset`），支持按服务、状态、commit/操作人关键字筛选，另有「仅看失败」与「今天 / 近 7 天」快捷筛选（后端 `since`/`until` 闭区间，可与其它条件叠加）。历史行可 Tab 聚焦、回车进详情，Esc 关闭并把焦点归还。
 - **重启自愈**：进程被 kill / 重启时，库里残留的 `running`、`queued` 记录会在下次启动时统一标成失败（错误信息写明「服务重启导致任务中断」），界面不会永远挂着一个点不动的「进行中」。
 - **命令超时**：每条命令有硬超时（`build.timeout_sec`，默认 1800 秒），超时杀掉整棵进程树并让任务失败，卡死的编译不会永久占住唯一的 worker；git 操作另有 600 秒上限。
 - **前端设计令牌**：颜色、字号、间距、圆角、状态色统一收在 `web/style.css` 的 `:root`，状态色全部满足 WCAG AA 4.5:1，详见 `docs/ui-refine-plan.md`；≤640px 时历史表自动变成「一行一张卡」，手机上不用横向拖表格。
@@ -191,7 +193,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 |---|---|---|
 | GET | `/api/meta` | 版本、引擎状态、当前发布、队列长度、是否鉴权、当前身份 |
 | GET | `/api/me` | 当前用户与角色 |
-| GET | `/api/services` | 服务列表（含最近一次发布、排队/进行中、webhook 是否开启） |
+| GET | `/api/services` | 服务列表（含最近一次发布、线上当前版本 `current`、耗时中位数 `typical_ms`、排队/进行中、webhook 是否开启） |
 | GET | `/api/services/{name}` | 单个服务完整配置（剔除 env，webhook.secret 打码） |
 | GET | `/api/services/{name}/yaml` | 编辑弹窗用 YAML 文本（env 不回显；含 webhook.secret，故限 admin） |
 | GET | `/api/services/{name}/branches?refresh=false` | 远端分支列表（60 秒缓存，失败回落到默认分支） |
@@ -201,7 +203,7 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 | GET | `/api/services/{name}/releases` | 可回滚版本列表（成功且有产物），标出当前线上版本；docker 服务额外带 `available`，镜像已被轮转清理的版本标为不可回滚 |
 | POST | `/api/services/{name}/rollback` | 回滚，body `{"target":"previous"}` 或某个 `deploy_id`；跳过构建直接还原产物并重启 |
 | POST | `/api/hooks/{name}` | 自动发布入口（不带 Bearer，靠签名自证） |
-| GET | `/api/deploys?limit=20&offset=0&service=` | 历史记录，按时间倒序分页；`limit` 上限 200 |
+| GET | `/api/deploys?limit=20&offset=0&service=&status=&q=&since=&until=` | 历史记录，按时间倒序分页；`limit` 上限 200；`status` 取 `queued/running/success/failed/cancelled`；`q` 匹配 commit/触发方式/操作人/服务名；`since`、`until` 为 ISO 时间闭区间 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
 | GET | `/api/deploys/{id}/log` | 全量日志纯文本 |
 | GET | `/api/deploys/{id}/stream` | SSE：`line` / `commit` / `step` / `done` / `failed` |
