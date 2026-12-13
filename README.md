@@ -10,7 +10,7 @@
 
 - **三种部署形态**：`jar`（systemd / nohup 裸跑）、`docker`（docker compose）、`static`（静态文件同步到 web_root）。
 - **服务配置化**：git 地址/分支、构建命令、产物路径、部署形态、端口、保留份数、健康检查全部在 `config/services.yaml` 声明。
-- **串行流水线 + 发布队列**：checkout → preflight → build → deploy → healthcheck →（rollback）→ cleanup，单 worker 串行执行；同一时间到达的多次发布先进队列（`server.queue_max`，默认 20），不再直接拒掉，前端能看到「排第几、前面还有几个」。同服务同分支同 commit 自动去重。
+- **流水线 + 发布队列**：checkout → preflight → build → deploy → healthcheck →（rollback）→ cleanup，默认单任务串行执行；同一时间到达的多次发布先进队列（`server.queue_max`，默认 20），不再直接拒掉，前端能看到「排第几、前面还有几个」。同服务同分支同 commit 自动去重。配 `server.max_parallel` 后不同服务可并行，同一服务仍串行。
 - **自动发布（webhook）**：按服务开启后，GitHub / Gitee / GitLab / 通用 webhook 推到指定分支即自动入队。各家用各自的签名头（GitHub `X-Hub-Signature-256` HMAC、Gitee/GitLab 明文 token），支持分支 glob 过滤、`watch_paths`、`allow_ips`、事件类型与删除分支过滤；同一 commit 已发布过直接回 `duplicate`，不重复构建。
 - **发布前预检**：构建之前先查目标目录是否可写、systemd 单元是否存在、磁盘余量是否够新包的三倍，权限/路径问题 1 秒内暴露，不用等构建完才失败。
 - **原子落包**：jar 先写同目录临时文件再 `os.replace`，不会出现「写了 20MB 的半包」；属主异常时给出可直接执行的 `chown` 提示。
@@ -43,7 +43,7 @@ deploy-hub/
 │   ├── executor.py    # Executor ABC + LocalExecutor（SSH 预留）
 │   ├── auth.py        # 多用户令牌、角色判定、来源 IP
 │   ├── webhook.py     # webhook 签名校验、事件解析、分支/路径过滤
-│   ├── runner.py      # 队列 + 单 worker、流水线编排、回滚模式、取消
+│   ├── runner.py      # 队列 + 调度（可按服务并发）、流水线编排、回滚模式、取消
 │   ├── deployers.py   # jar / docker / static 部署 + 预检 + 健康检查 + 回滚
 │   ├── notify.py      # 多渠道路由通知（飞书/钉钉/企微/Slack/generic）
 │   └── cleanup.py     # 目录/备份/日志/legacy 轮转、docker 镜像轮转
@@ -84,6 +84,7 @@ python -m unittest tests.test_webhook -v         # 签名、事件解析、分�
 python -m unittest tests.test_queue_rollback -v  # 队列去重/上限/取消、三种形态回滚
 python -m unittest tests.test_history -v         # 历史筛选：状态/关键字/时间范围与时区边界
 python -m unittest tests.test_stream_offset -v   # SSE 回放按 offset 切片，避免日志重复
+python -m unittest tests.test_preview tests.test_parallel tests.test_parallel_dispatch -v  # 变更预览、并发调度
 ```
 
 ## 服务配置
@@ -128,6 +129,7 @@ python -m unittest tests.test_stream_offset -v   # SSE 回放按 offset 切片�
 |---|---|---|
 | `data_dir` / `workspace_dir` / `releases_dir` | `./data` 等 | 记录库、git 工作区、版本归档目录 |
 | `queue_max` | `20` | 等待队列上限，超过返回 429 |
+| `max_parallel` | `1` | 同时运行几个发布。默认 1 = 一次只跑一个；调到 2+ 后**不同服务**可并行，**同一服务仍强制串行**（共用 workspace 与版本目录）。也可用环境变量 `DEPLOY_HUB_MAX_PARALLEL` 覆盖 |
 | `public_base_url` | 空 | 通知消息里的详情链接前缀 |
 | `log_keep_days` | `14` | 发布日志保留天数 |
 | `log_keep_min` | `50` | 无论多旧，至少保留最近这么多份日志 |
@@ -197,14 +199,14 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/meta` | 版本、引擎状态、当前发布、队列长度、是否鉴权、当前身份 |
+| GET | `/api/meta` | 版本、引擎状态、当前发布、正在运行列表 `running`、并发上限 `max_parallel`、队列长度、是否鉴权、当前身份 |
 | GET | `/api/me` | 当前用户与角色 |
 | GET | `/api/services` | 服务列表（含最近一次发布、线上当前版本 `current`、耗时中位数 `typical_ms`、排队/进行中、webhook 是否开启） |
 | GET | `/api/services/{name}` | 单个服务完整配置（剔除 env，webhook.secret 打码） |
 | GET | `/api/services/{name}/yaml` | 编辑弹窗用 YAML 文本（env 不回显；含 webhook.secret，故限 admin） |
 | GET | `/api/services/{name}/branches?refresh=false` | 远端分支列表（60 秒缓存，失败回落到默认分支） |
 | POST | `/api/services/{name}/deploy` | 触发发布并入队，body `{"reason":"手动触发","branch":"develop"}`；返回 `202 {deploy_id, queued, position, ahead}`，同提交重复返回 200 `{duplicate:true}`，队列满 429，禁用 409，分支非法 422 |
-| GET | `/api/queue` | 队列快照：`queue_max` / 当前执行 / 等待项（含位置与已等待秒数） |
+| GET | `/api/queue` | 队列快照：`queue_max` / `max_parallel` / `running` 正在跑的任务列表 / 等待项（含位置与已等待秒数） |
 | POST | `/api/deploys/{id}/cancel` | 取消：排队项直接摘除，运行中置中断信号 |
 | GET | `/api/services/{name}/releases` | 可回滚版本列表（成功且有产物），标出当前线上版本；docker 服务额外带 `available`，镜像已被轮转清理的版本标为不可回滚 |
 | POST | `/api/services/{name}/rollback` | 回滚，body `{"target":"previous"}` 或某个 `deploy_id`；跳过构建直接还原产物并重启 |
@@ -224,10 +226,18 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 
 ## 发布队列
 
-- 同一时刻只跑一个发布，其余进内存队列，按提交顺序执行。
+- 默认同一时刻只跑一个发布，其余进内存队列，按提交顺序执行；配了 `server.max_parallel`（默认 1）后可按不同服务并行，见下。
 - 入队即落库（`status=queued`），前端卡片和顶栏都能看到排队数；取消排队项会把记录标成 `cancelled`。
 - 去重：同服务 + 同分支 + 同 commit 只排一次；webhook 侧同 commit 已 `queued/running/success` 也直接返回已有记录。
 - 上限 `server.queue_max`（默认 20），满了返回 429，避免一次推 100 个提交把机器压住。
+
+### 并行发布（可选）
+
+- `server.max_parallel`（或环境变量 `DEPLOY_HUB_MAX_PARALLEL`）决定同时在跑几个任务，默认 1 保持老行为。
+- 调度只按「服务」维度并发：**同一服务的两次发布永远串行**，因为两者共用 `workspace/<service>` 和 releases 目录，同时跑会互相覆盖；不同服务（比如 FAQ 平台和官网静态页）可以同时进行。
+- 队列为空时不会空转：没有可派发的任务就等任务结束信号再重新排，避免 100% 占 CPU。
+- 顶栏在并发时显示「发布中 N 个」；`GET /api/meta` 与 `GET /api/queue` 都多了 `running`（正在跑的任务列表）与 `max_parallel` 字段，`current` 仍保留为第一个正在跑的任务，兼容旧前端。
+- 建议按机器核数给值：2C4G 上一般 2 就够，构建重（Maven/npm）的服务不建议开太高。
 
 ### 分支选择
 

@@ -125,6 +125,9 @@ def meta(request: Request):
         "version": "0.2.0",
         "engine_status": "running" if runner.busy else ("queued" if runner.queue_len else "idle"),
         "current_deploy_id": runner.current_id,
+        # 并发发布时可能同时有多个任务在跑，前端据此显示「发布中 N」
+        "running": runner.running,
+        "max_parallel": runner.max_parallel,
         "queue_len": runner.queue_len,
         "queue_max": runner.queue_max,
         # 队列明细（最多 20 条）：前端"排队中 N"面板据此展示谁在前面、等了多久
@@ -303,6 +306,8 @@ def service_branches(name: str, refresh: bool = False, _: User = Depends(VIEWER)
 def queue(_: User = Depends(VIEWER)):
     return {
         "queue_max": runner.queue_max,
+        "max_parallel": runner.max_parallel,
+        "running": runner.running,
         "current": {
             "deploy_id": runner.current_id,
         } if runner.current_id else None,

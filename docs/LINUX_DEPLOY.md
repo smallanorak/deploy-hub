@@ -78,6 +78,8 @@ chmod 600 .env
 DEPLOY_HUB_TOKEN=<自己生成的长随机串，务必设置>
 DEPLOY_HUB_HOST=127.0.0.1
 DEPLOY_HUB_PORT=9900
+# 可选：并发发布数，默认 1；调 2+ 后不同服务并行，同一服务仍串行
+DEPLOY_HUB_MAX_PARALLEL=1
 ```
 
 `config/services.local.yaml` 用于覆盖/补充真实服务（git 已 ignore），不要把密钥写进 `services.yaml`。

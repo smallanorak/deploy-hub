@@ -39,7 +39,7 @@ class Runner:
     def __init__(self) -> None:
         self._queue: list[dict[str, Any]] = []
         self._queued: dict[str, dict[str, Any]] = {}
-        self._current_id: Optional[str] = None
+        self._running: dict[str, dict[str, Any]] = {}
         self._cancels: dict[str, threading.Event] = {}
         self._wake = asyncio.Event()
         self._worker: Optional[asyncio.Task] = None
@@ -47,12 +47,27 @@ class Runner:
     # ---------------- 队列 ----------------
 
     @property
+    def max_parallel(self) -> int:
+        """并发上限：默认 1（老行为），配置 max_parallel 后按不同服务并行。"""
+        return max(1, int(getattr(settings, "max_parallel", 1) or 1))
+
+    @property
+    def running(self) -> list[dict[str, Any]]:
+        return [
+            {"deploy_id": item["deploy_id"], "service": item["service"]["name"],
+             "branch": item["branch"], "started_at": item.get("started_at")}
+            for item in self._running.values()
+        ]
+
+    @property
     def busy(self) -> bool:
-        return self._current_id is not None
+        return bool(self._running)
 
     @property
     def current_id(self) -> Optional[str]:
-        return self._current_id
+        for deploy_id in self._running:
+            return deploy_id
+        return None
 
     @property
     def queue_len(self) -> int:
@@ -88,18 +103,51 @@ class Runner:
                 self._wake.clear()
                 await self._wake.wait()
                 continue
-            item = self._queue.pop(0)
-            self._queued.pop(item["deploy_id"], None)
-            if item.get("cancelled"):
+            # 能并发时一次派发多个；同一服务同一时间只跑一个（共用 workspace 目录）
+            dispatched = False
+            while self._queue and len(self._running) < self.max_parallel:
+                idx = self._next_index()
+                if idx is None:
+                    break
+                item = self._queue.pop(idx)
+                self._queued.pop(item["deploy_id"], None)
+                if item.get("cancelled"):
+                    continue
+                item["started_at"] = time.time()
+                self._running[item["deploy_id"]] = item
+                dispatched = True
+                asyncio.create_task(self._run_one(item))
+            if dispatched:
                 continue
-            try:
-                await self._execute(item)
-            except Exception as exc:  # worker 不能死：出问题时落库并继续消费
-                db.finish_deploy(item["deploy_id"], "failed", None, 0, f"内部错误：{exc}")
-                # 兜底复位：_execute 前半段（建日志文件、置 running）抛错时不会走到它的 finally，
-                # 不清理会让引擎永远显示"忙"，后续任务全部堵在队列里。
-                self._cancels.pop(item["deploy_id"], None)
-                self._current_id = None
+            # 没得派（都在等同一个服务，或已满）就等一个任务结束
+            self._wake.clear()
+            await self._wake.wait()
+
+    def _next_index(self) -> Optional[int]:
+        """挑第一个可以开跑的任务：服务当前没有在跑的，且各项并发上限都允许。"""
+        busy_services = {item["service"]["name"] for item in self._running.values()}
+        for idx, item in enumerate(self._queue):
+            if item.get("cancelled"):
+                return idx
+            if item["service"]["name"] not in busy_services:
+                return idx
+        return None
+
+    async def _run_one(self, item: dict[str, Any]) -> None:
+        try:
+            await self._execute(item)
+        except Exception as exc:  # worker 不能死：出问题时落库并继续消费
+            db.finish_deploy(item["deploy_id"], "failed", None, 0, f"内部错误：{exc}")
+            self._cancels.pop(item["deploy_id"], None)
+            self._running.pop(item["deploy_id"], None)
+        finally:
+            # 腾出并发位，立刻回到调度循环，让队列里能跑的服务接着上
+            self._running.pop(item["deploy_id"], None)
+            self._wake.set()
+
+    def _running_commit(self, deploy_id: str) -> str:
+        row = db.get_deploy(deploy_id)
+        return (row or {}).get("commit") or ""
 
     def _identity(self, service: dict, branch: str, commit: str) -> str:
         return f"{service['name']}|{branch}|{commit}"
@@ -119,12 +167,14 @@ class Runner:
                     and commit and item.get("commit") == commit):
                 return {"deploy_id": item["deploy_id"], "duplicate": True,
                         "position": self._queue.index(item) + 1, "branch": use_branch,
-                        "ahead": self._queue.index(item) + (1 if self.busy else 0)}
-        if commit and self.busy:
-            row = db.get_deploy(self._current_id) if self._current_id else None
-            if row and row.get("service_name") == service["name"] and (row.get("commit") or "") == commit:
-                return {"deploy_id": self._current_id, "duplicate": True,
-                        "position": self.queue_len + 1, "branch": use_branch}
+                        "ahead": self._queue.index(item) + len(self._running)}
+        if commit and self._running:
+            for run_id, item in self._running.items():
+                if item["service"]["name"] != service["name"] or item["branch"] != use_branch:
+                    continue
+                if self._running_commit(run_id) == commit:
+                    return {"deploy_id": run_id, "duplicate": True,
+                            "position": self.queue_len + 1, "branch": use_branch}
 
         if len(self._queue) >= self.queue_max:
             raise QueueFullError(f"队列已满（{self.queue_max} 个等待），请等前面的发布结束")
@@ -148,8 +198,8 @@ class Runner:
         self._queue.append(item)
         self._queued[deploy_id] = item
         self._wake.set()
-        # ahead = 队列里排在自己前面的 + 正在执行的那个（如果有）
-        ahead = max(0, len(self._queue) - 1 + (1 if self._current_id else 0))
+        # ahead = 队列里排在自己前面的 + 正在跑的任务（并发时可能有多个）
+        ahead = max(0, len(self._queue) - 1 + len(self._running))
         return {"deploy_id": deploy_id, "duplicate": False,
                 "position": len(self._queue), "ahead": ahead, "branch": use_branch}
 
@@ -179,7 +229,6 @@ class Runner:
         service = item["service"]
         trigger = item["trigger"]
         mode = item.get("mode") or "deploy"
-        self._current_id = deploy_id
         db.set_running(deploy_id)
 
         cancel = threading.Event()
@@ -276,7 +325,6 @@ class Runner:
             closed = True
             logf.close()
             self._cancels.pop(deploy_id, None)
-            self._current_id = None
 
             log_file = db.log_path(deploy_id)
 

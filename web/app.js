@@ -316,9 +316,10 @@
       state.meta = meta;
       els.version.textContent = "v" + (meta.version || "");
       var running = meta.engine_status === "running";
+      var runCount = (meta.running || []).length || (running ? 1 : 0);
       els.engineDot.className = "dot " + (running ? "dot-running" : "dot-idle");
       if (running) {
-        els.engineText.textContent = "引擎运行中";
+        els.engineText.textContent = runCount > 1 ? "发布中 " + runCount + " 个" : "引擎运行中";
       } else if (meta.queue_len > 0) {
         els.engineText.textContent = "队列 " + meta.queue_len + " 个等待";
       } else {

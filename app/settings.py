@@ -50,6 +50,10 @@ class Settings:
         self.log_keep_min = int(server.get("log_keep_min", 50))
         # 队列上限：等待中的任务超过这个数就直接拒绝（429），避免一窝蜂堆积
         self.queue_max = int(os.environ.get("DEPLOY_HUB_QUEUE_MAX", server.get("queue_max", 20)))
+        # 并发发布数：默认 1 保持原来的单 worker 行为；调到 2+ 才按"不同服务"并行，
+        # 同一服务的两次发布会自动串行，避免共用仓库目录互相踩。
+        self.max_parallel = max(1, int(os.environ.get(
+            "DEPLOY_HUB_MAX_PARALLEL", server.get("max_parallel", 1))))
         # 对外访问前缀，用于通知里的详情链接
         self.public_base_url = str(server.get("public_base_url") or "").rstrip("/")
         # 审计保留：超过 keep_days 天且总量超过 keep_min 的部分才清理
@@ -95,6 +99,8 @@ class Settings:
         server = self.raw.get("server", {}) or {}
         self.queue_max = int(os.environ.get(
             "DEPLOY_HUB_QUEUE_MAX", server.get("queue_max", self.queue_max)))
+        self.max_parallel = max(1, int(os.environ.get(
+            "DEPLOY_HUB_MAX_PARALLEL", server.get("max_parallel", self.max_parallel))))
         self.log_keep_days = int(server.get("log_keep_days", self.log_keep_days))
         self.log_keep_min = int(server.get("log_keep_min", self.log_keep_min))
         self.audit_keep_days = int(server.get("audit_keep_days", self.audit_keep_days))
