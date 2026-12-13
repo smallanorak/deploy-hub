@@ -590,6 +590,10 @@
     var autoTag = (svc.webhook && svc.webhook.enabled)
       ? '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>'
       : "";
+    // 重构建服务（weight>1）占多个并发额度，标出来避免"为什么它不能和其它构建同时跑"的疑问
+    var weightTag = (svc.weight && svc.weight > 1)
+      ? '<span class="tag-auto" title="占 ' + esc(svc.weight) + ' 个并发额度，同一时间只跑一个">重构建</span>'
+      : "";
 
     var actionsHtml = "";
     if (canDo("operator")) {
@@ -607,7 +611,7 @@
     card.innerHTML =
       '<div class="card-head">' +
         '<h3 class="card-title">' + esc(svc.name) + "</h3>" +
-        '<span class="card-badges">' + autoTag + typeBadge(svc.deploy_type) + "</span>" +
+        '<span class="card-badges">' + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
       "</div>" +
       '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
       '<dl class="card-meta">' +

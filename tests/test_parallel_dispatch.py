@@ -16,8 +16,11 @@ from app.runner import Runner  # noqa: E402
 from app.settings import settings  # noqa: E402
 
 
-def item(name: str, deploy_id: str) -> dict:
-    return {"deploy_id": deploy_id, "service": {"name": name}, "branch": "main",
+def item(name: str, deploy_id: str, weight: int | None = None) -> dict:
+    svc = {"name": name}
+    if weight is not None:
+        svc["weight"] = weight
+    return {"deploy_id": deploy_id, "service": svc, "branch": "main",
             "trigger": "test", "actor": "", "commit": "", "cancelled": False}
 
 
@@ -80,6 +83,19 @@ class DispatchCase(unittest.TestCase):
         events = [t[0] for t in timeline]
         # 前两个结束之前不能出现第三个 start
         self.assertEqual(events.index("end"), 2)
+
+    def test_weight_two_runs_with_light_only(self):
+        jobs = [item("heavy", "h1", weight=2), item("light", "l1", weight=1)]
+        timeline = self.run_scenario(jobs, limit=3)
+        kinds = [t[0] for t in timeline]
+        # 额度 3 = 2 + 1，两个可以同时跑
+        self.assertEqual(kinds[:2], ["start", "start"])
+
+    def test_two_heavy_stay_serial(self):
+        jobs = [item("heavy-a", "h1", weight=2), item("heavy-b", "h2", weight=2)]
+        timeline = self.run_scenario(jobs, limit=3)
+        kinds = [t[0] for t in timeline]
+        self.assertEqual(kinds, ["start", "end", "start", "end"])
 
 
 if __name__ == "__main__":

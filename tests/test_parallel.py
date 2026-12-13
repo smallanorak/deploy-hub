@@ -14,8 +14,11 @@ from app.runner import Runner  # noqa: E402
 from app.settings import settings  # noqa: E402
 
 
-def item(name: str, deploy_id: str = "", branch: str = "main") -> dict:
-    return {"deploy_id": deploy_id or name + "-id", "service": {"name": name},
+def item(name: str, deploy_id: str = "", branch: str = "main", weight: int | None = None) -> dict:
+    svc = {"name": name}
+    if weight is not None:
+        svc["weight"] = weight
+    return {"deploy_id": deploy_id or name + "-id", "service": svc,
             "branch": branch, "trigger": "t", "actor": "", "commit": "", "cancelled": False}
 
 
@@ -31,6 +34,7 @@ class NextIndexCase(unittest.TestCase):
         self.assertEqual(Runner().max_parallel >= 1, True)
 
     def test_picks_first_free_service(self):
+        settings.max_parallel = 2
         self.runner._running = {"a": item("svc-a")}
         self.runner._queue = [item("svc-a"), item("svc-b"), item("svc-c")]
         self.assertEqual(self.runner._next_index(), 1)
@@ -57,6 +61,33 @@ class NextIndexCase(unittest.TestCase):
         self.runner._running = {"x": item("svc-x"), "y": item("svc-y")}
         self.assertEqual(self.runner.current_id, "x")
         self.assertTrue(self.runner.busy)
+
+    def test_weight_clamped(self):
+        settings.max_parallel = 2
+        svc = lambda w: item("s", weight=w)["service"]
+        self.assertEqual(self.runner.service_weight(svc(5)), 2)     # 不能超过上限
+        self.assertEqual(self.runner.service_weight(svc(0)), 1)     # 最小 1
+        self.assertEqual(self.runner.service_weight(svc(None)), 1)
+        self.assertEqual(self.runner.service_weight({"name": "s", "weight": "abc"}), 1)
+
+    def test_heavy_service_does_not_pair_with_light(self):
+        settings.max_parallel = 3
+        self.runner._running = {"a": item("heavy", weight=2)}
+        self.runner._queue = [item("light", weight=1)]
+        # 2 + 1 = 3，刚好装得下
+        self.assertEqual(self.runner._next_index(), 0)
+
+    def test_two_heavy_services_stay_serial_at_cap3(self):
+        settings.max_parallel = 3
+        self.runner._running = {"a": item("heavy-a", weight=2)}
+        self.runner._queue = [item("heavy-b", weight=2)]
+        self.assertIsNone(self.runner._next_index())
+
+    def test_light_services_pair_up(self):
+        settings.max_parallel = 2
+        self.runner._running = {"a": item("s1", weight=1)}
+        self.runner._queue = [item("s2", weight=1)]
+        self.assertEqual(self.runner._next_index(), 0)
 
 
 if __name__ == "__main__":

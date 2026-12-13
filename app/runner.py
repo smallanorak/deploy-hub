@@ -55,7 +55,8 @@ class Runner:
     def running(self) -> list[dict[str, Any]]:
         return [
             {"deploy_id": item["deploy_id"], "service": item["service"]["name"],
-             "branch": item["branch"], "started_at": item.get("started_at")}
+             "branch": item["branch"], "started_at": item.get("started_at"),
+             "weight": self.service_weight(item["service"])}
             for item in self._running.values()
         ]
 
@@ -105,7 +106,7 @@ class Runner:
                 continue
             # 能并发时一次派发多个；同一服务同一时间只跑一个（共用 workspace 目录）
             dispatched = False
-            while self._queue and len(self._running) < self.max_parallel:
+            while self._queue and self._used_slots() < self.max_parallel:
                 idx = self._next_index()
                 if idx is None:
                     break
@@ -123,13 +124,31 @@ class Runner:
             self._wake.clear()
             await self._wake.wait()
 
+    def service_weight(self, service: dict[str, Any]) -> int:
+        """服务占几个并发槽位：默认 1；重构建（Maven/npm）可配 2，独占服务可配到上限。
+
+        值会被夹在 [1, max_parallel] 里——配得比上限还大也不会永远排不上。
+        """
+        raw = service.get("weight", 1)
+        try:
+            weight = int(raw)
+        except (TypeError, ValueError):
+            weight = 1
+        return max(1, min(weight, self.max_parallel))
+
+    def _used_slots(self) -> int:
+        return sum(self.service_weight(item["service"]) for item in self._running.values())
+
     def _next_index(self) -> Optional[int]:
-        """挑第一个可以开跑的任务：服务当前没有在跑的，且各项并发上限都允许。"""
+        """挑第一个可以开跑的任务：服务当前没在跑，且剩余槽位够它用。"""
         busy_services = {item["service"]["name"] for item in self._running.values()}
+        used = self._used_slots()
         for idx, item in enumerate(self._queue):
             if item.get("cancelled"):
                 return idx
-            if item["service"]["name"] not in busy_services:
+            if item["service"]["name"] in busy_services:
+                continue
+            if used + self.service_weight(item["service"]) <= self.max_parallel:
                 return idx
         return None
 

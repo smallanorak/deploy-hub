@@ -18,7 +18,8 @@ server:
 
   # 等待队列上限：同时排队的发布超过这个数直接返回 429
   queue_max: 20
-  # 并发发布数：默认 1（一次只跑一个）；调到 2+ 后不同服务可并行，同一服务仍强制串行
+  # 并发发布额度：默认 1（一次只跑一个）；调到 2+ 后不同服务可并行，同一服务仍强制串行
+  # 每个服务按自身 weight（默认 1）占用额度，重构建服务配 weight: 2
   # 也可用环境变量 DEPLOY_HUB_MAX_PARALLEL 覆盖
   max_parallel: 1
   # 对外访问前缀，通知消息里的详情链接用它拼
@@ -64,6 +65,8 @@ services:
     deploy_type: jar
     port: 8080
     keep_count: 3
+    # 并发额度占用：Maven 构建吃内存，配 2；配合 server.max_parallel 保证同一时间只跑一个重构建
+    weight: 2
     # 自动发布（默认关闭）：在代码平台把 webhook 配到 /api/hooks/<服务名>，
     # 推送到 branch_filter 命中的分支就自动入队发布。
     # webhook:

@@ -85,6 +85,10 @@ def validate(svc: Any) -> dict[str, Any]:
         _require(isinstance(svc["port"], int) and 0 <= svc["port"] <= 65535, "port 必须是 0~65535 的整数")
     if svc.get("keep_count") is not None:
         _require(isinstance(svc["keep_count"], int) and svc["keep_count"] >= 1, "keep_count 必须 ≥ 1")
+    # weight = 该服务占几个并发槽位（重构建配 2，让同一时间只跑一个重构建）
+    if svc.get("weight") is not None:
+        _require(isinstance(svc["weight"], int) and not isinstance(svc["weight"], bool)
+                 and 1 <= svc["weight"] <= 8, "weight 必须是 1~8 的整数")
     # group 只影响前端分组显示，留空即不分组；限制长度避免把整段说明塞进标题
     if svc.get("group") is not None:
         _require(isinstance(svc["group"], str), "group 必须是字符串（例如 业务系统 / 基础设施）")

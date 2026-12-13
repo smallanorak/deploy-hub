@@ -163,6 +163,7 @@ def list_services(_: User = Depends(VIEWER)):
             "port": svc.get("port"),
             "enabled": svc.get("enabled", True),
             "keep_count": svc.get("keep_count"),
+            "weight": runner.service_weight(svc),
             "git_url": (svc.get("git") or {}).get("url"),
             "branch": (svc.get("git") or {}).get("branch"),
             "webhook": {

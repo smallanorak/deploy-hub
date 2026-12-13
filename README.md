@@ -118,6 +118,7 @@ python -m unittest tests.test_preview tests.test_parallel tests.test_parallel_di
 | `webhook.allow_ips` | 只接受这些来源 IP，空=不限 |
 | `keep_count` | 保留最近 N 份版本/镜像 |
 | `group` | 可选，卡片分组标题（如 `业务系统` / `基础设施`）；留空归到「未分组」，最长 40 字符 |
+| `weight` | 可选，该服务占几个并发额度，默认 1；Maven/npm 这类重构建配 2，配合 `server.max_parallel` 控制「同一时间只跑一个重构建」 |
 | `enabled` | `false` 时前端与 API 拒绝触发 |
 
 > systemd 形态说明：平台负责「拷新 jar 到 install_dir/app.jar + 重启单元」，数据库连接串、密钥、
@@ -129,7 +130,7 @@ python -m unittest tests.test_preview tests.test_parallel tests.test_parallel_di
 |---|---|---|
 | `data_dir` / `workspace_dir` / `releases_dir` | `./data` 等 | 记录库、git 工作区、版本归档目录 |
 | `queue_max` | `20` | 等待队列上限，超过返回 429 |
-| `max_parallel` | `1` | 同时运行几个发布。默认 1 = 一次只跑一个；调到 2+ 后**不同服务**可并行，**同一服务仍强制串行**（共用 workspace 与版本目录）。也可用环境变量 `DEPLOY_HUB_MAX_PARALLEL` 覆盖 |
+| `max_parallel` | `1` | 并发**额度**：默认 1 = 一次只跑一个；调到 2+ 后不同服务可并行、同一服务仍串行。每个服务占 `weight` 格（默认 1），所以「额度 3 + 重构建 weight 2」= 一个重构建 + 一个轻任务并行、两个重构建不并行。也可用环境变量 `DEPLOY_HUB_MAX_PARALLEL` 覆盖 |
 | `public_base_url` | 空 | 通知消息里的详情链接前缀 |
 | `log_keep_days` | `14` | 发布日志保留天数 |
 | `log_keep_min` | `50` | 无论多旧，至少保留最近这么多份日志 |
@@ -233,11 +234,13 @@ jar 形态写包时用的是「同目录临时文件 + `os.replace`」，所以�
 
 ### 并行发布（可选）
 
-- `server.max_parallel`（或环境变量 `DEPLOY_HUB_MAX_PARALLEL`）决定同时在跑几个任务，默认 1 保持老行为。
-- 调度只按「服务」维度并发：**同一服务的两次发布永远串行**，因为两者共用 `workspace/<service>` 和 releases 目录，同时跑会互相覆盖；不同服务（比如 FAQ 平台和官网静态页）可以同时进行。
+- `server.max_parallel`（或环境变量 `DEPLOY_HUB_MAX_PARALLEL`）是并发**额度**，默认 1 保持老行为；每个任务按服务配置的 `weight`（默认 1）占用额度，装不下就排队。
+- 调度只按「服务」维度并发：**同一服务的两次发布永远串行**，因为两者共用 `workspace/<service>` 和 releases 目录，同时跑会互相覆盖。
+- 按服务配置的典型用法（4C 机器）：`server.max_parallel: 3`，Maven 构建的 jar 服务 `weight: 2`，静态站不写（默认 1）。效果是「一个重构建 + 一个轻任务可以并行，两个重构建不会同时跑」，避免两个 Maven 抢内存。
 - 队列为空时不会空转：没有可派发的任务就等任务结束信号再重新排，避免 100% 占 CPU。
-- 顶栏在并发时显示「发布中 N 个」；`GET /api/meta` 与 `GET /api/queue` 都多了 `running`（正在跑的任务列表）与 `max_parallel` 字段，`current` 仍保留为第一个正在跑的任务，兼容旧前端。
-- 建议按机器核数给值：2C4G 上一般 2 就够，构建重（Maven/npm）的服务不建议开太高。
+- 顶栏在并发时显示「发布中 N 个」；`GET /api/meta` 与 `GET /api/queue` 都多了 `running`（正在跑的任务列表，含每个任务的 `weight`）与 `max_parallel` 字段，`current` 仍保留为第一个正在跑的任务，兼容旧前端。
+- `weight` 会被夹在 `[1, max_parallel]` 之间：配得比额度还大也不会永远排不上，只是独占全部额度。
+- 建议按机器给值：2C4G 用 2（重服务 weight 2，等于重服务之间串行）；4C 用 3 比较稳；构建重（Maven/npm）的服务一律 `weight: 2`。
 
 ### 分支选择
 
