@@ -57,6 +57,14 @@
 
 **确认不是产品缺陷**：WebKit 控制台偶发 `/api/meta due to access control checks`，只在 Playwright 用 `route.fulfill` 合成响应时出现，同页面不带拦截零报错，属测试脚手架假阳性，已在脚本里过滤。
 
+320px 下修好后的历史工具栏（输入框独占一行，chip 换到第二行）：
+
+![320px 历史工具栏](images/ui-mobile-320-history-2026-12-13.png)
+
+手机端完整发布并回滚后的实拍：
+
+![手机端发布流程](images/ui-mobile-flow-2026-12-13.png)
+
 ## 4. 还能改的点
 
 ### P1（下一轮候选）
