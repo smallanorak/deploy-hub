@@ -79,6 +79,7 @@ python tests/smoke_test.py          # 全链路：触发、排队、日志回放
 python -m unittest tests.test_deploy_ops -v      # 备份轮转、原子替换、日志清理
 python -m unittest tests.test_webhook -v         # 签名、事件解析、分支/路径过滤
 python -m unittest tests.test_queue_rollback -v  # 队列去重/上限/取消、三种形态回滚
+python -m unittest tests.test_history -v         # 历史筛选：状态/关键字/时间范围与时区边界
 ```
 
 ## 服务配置
