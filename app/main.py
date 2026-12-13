@@ -267,12 +267,12 @@ async def deploy(name: str, request: Request, body: DeployBody = DeployBody(),
     if res.get("duplicate"):
         return JSONResponse(
             {"deploy_id": res["deploy_id"], "status": "queued", "duplicate": True,
-             "queued": True, "position": res.get("position"),
+             "queued": True, "position": res.get("position"), "ahead": res.get("ahead"),
              "branch": res["branch"], "message": "同一提交已在队列中，未重复排队"},
             status_code=200)
     return {"deploy_id": res["deploy_id"], "status": "queued", "queued": True,
             "position": res.get("position"), "branch": res["branch"],
-            "ahead": max(0, (res.get("position") or 1) - 1)}
+            "ahead": res.get("ahead", max(0, (res.get("position") or 1) - 1))}
 
 
 @app.post("/api/deploys/{deploy_id}/cancel")

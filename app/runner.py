@@ -116,7 +116,8 @@ class Runner:
                     and item["branch"] == use_branch
                     and commit and item.get("commit") == commit):
                 return {"deploy_id": item["deploy_id"], "duplicate": True,
-                        "position": self._queue.index(item) + 1, "branch": use_branch}
+                        "position": self._queue.index(item) + 1, "branch": use_branch,
+                        "ahead": self._queue.index(item) + (1 if self.busy else 0)}
         if commit and self.busy:
             row = db.get_deploy(self._current_id) if self._current_id else None
             if row and row.get("service_name") == service["name"] and (row.get("commit") or "") == commit:
@@ -145,8 +146,10 @@ class Runner:
         self._queue.append(item)
         self._queued[deploy_id] = item
         self._wake.set()
+        # ahead = 队列里排在自己前面的 + 正在执行的那个（如果有）
+        ahead = max(0, len(self._queue) - 1 + (1 if self._current_id else 0))
         return {"deploy_id": deploy_id, "duplicate": False,
-                "position": len(self._queue), "branch": use_branch}
+                "position": len(self._queue), "ahead": ahead, "branch": use_branch}
 
     def cancel(self, deploy_id: str) -> bool:
         # 1) 排队中的：直接摘掉
