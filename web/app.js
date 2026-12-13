@@ -322,6 +322,8 @@
       }
       els.auditOpen.hidden = !canDo("admin");
       els.notifyOpen.hidden = !canDo("admin");
+      // 新增/改服务是 admin 操作，其余角色点了也只会 403，直接不给入口
+      els.addService.hidden = !canDo("admin");
       els.tokenBox.hidden = !meta.auth_enabled;
       if (meta.auth_enabled) {
         var saved = getToken();
