@@ -485,6 +485,8 @@ P0 上线后暴露的三个尾巴，逐个处理：
 | 问题 | 现象 | 处理 |
 |---|---|---|
 | 历史关键字搜索必然 500 | `list_deploys` 的 `commit LIKE ?` 没加引号，`commit` 是 SQLite 保留字，带 `q` 参数就 `near "commit": syntax error` | 改为 `"commit" LIKE ?`；新增 `tests/test_history.py` 覆盖 commit / 服务名 / 无命中三种情况 |
+| 所有提示条从来没显示过 | `#toast` 写死 `hidden` 属性，`toast()` 只改 `className`，`hidden` 的 `display:none` 一直压着 `.toast.show`，发布开始 / 取消失败 / 通知自检结果全看不到 | 去掉 `hidden`，交给 `.toast` 的 `opacity` + `pointer-events` 控制，补 `role=status aria-live=polite` |
+| 时间筛选错开 8 小时 | 库里存 UTC 带 `+00:00`，前端传的是不带偏移的本地时间，字符串比较让"今天"从本地 08:00 才开始 | 前端统一传 `toISOString()`（Z 结尾）；后端 SQL 两边都套 `datetime()` 归一成 UTC 再比；`since/until` 改成 `datetime` 类型参数，传错直接 422 |
 | 排队的任务只能等 | 顶栏只有"排队 N"数字，看不到是谁、等多久，也没法撤 | `/api/meta` 增加 `queue` 明细；顶栏 chip 点开面板，逐行显示位置 / 服务 / 分支 / 触发人 / 已等待，operator 可撤单 |
 | 日志找报错靠肉眼 | 几千行里翻一处异常 | 实时面板加关键字筛选（250ms 去抖）+ 命中高亮 + "只看错误"开关 + `命中 x / y 行` 计数；切回全部时按原始行重绘，不丢内容 |
 | 卡片看不出线上跑的是哪一版 | 要点「版本」才知道当前 commit，也不知道这次快慢 | `/api/services` 增加 `current`（最近一次成功发布，含回滚标记）与 `typical_ms`（近 5 次成功发布中位数）；卡片显示 `当前 6f52205 · 刚刚` 和 `490ms（通常 466ms）`，超中位数 1.8 倍且多 3 秒以上标红 |
@@ -496,7 +498,7 @@ P0 上线后暴露的三个尾巴，逐个处理：
 
 ### 19.2 本轮测试
 
-- `python -m unittest discover -s tests`：**105 条通过**（1 skip）。新增 `tests/test_history.py` 5 条：`since` / `since+until` 闭区间 / 与 `status`+`service` 叠加 / 无范围返回全部 / 关键字覆盖 commit 与服务名。
+- `python -m unittest discover -s tests`：**106 条通过**（1 skip）。新增 `tests/test_history.py` 6 条：`since` / `since+until` 闭区间 / 与 `status`+`service` 叠加 / 无范围返回全部 / 关键字覆盖 commit 与服务名 / 东八区偏移边界归一到 UTC。
 - 本地冒烟 `python tests\smoke_test.py`：连发两次入队 + 执行 + 回滚全通过。
 - Playwright 实测（本机 9901）：
   - 卡片：`当前 6f522052 · 刚刚`、`490ms（通常 466ms）` 正常渲染。

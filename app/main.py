@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -477,10 +478,13 @@ async def hook(name: str, request: Request):
 @app.get("/api/deploys")
 def deploys(limit: int = 50, service: str | None = None, offset: int = 0,
             status: str | None = None, q: str | None = None,
-            since: str | None = None, until: str | None = None,
+            since: datetime | None = None, until: datetime | None = None,
             _: User = Depends(VIEWER)):
+    # 带时区的按原样归一，不带时区的按 UTC 处理（前端始终传 toISOString 的 Z 结尾串）
+    def _ts(v):
+        return v.isoformat(timespec="seconds") if v else None
     return db.list_deploys(limit=limit, service=service, offset=offset,
-                           status=status, q=q, since=since, until=until)
+                           status=status, q=q, since=_ts(since), until=_ts(until))
 
 
 @app.get("/api/deploys/{deploy_id}")

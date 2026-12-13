@@ -39,6 +39,8 @@
 ### 本轮自检抓到的真问题
 
 - **历史关键字搜索一直 500**：`list_deploys` 里 `commit LIKE ?` 没加引号，`commit` 是 SQL 保留字，只要用了 `q` 参数就 `sqlite3.OperationalError: near "commit": syntax error`。改成 `"commit" LIKE ?`，并补了 `tests/test_history.py` 防止回归（这条只有真跑接口才会暴露，单看代码很容易漏）。
+- **提示条（toast）从来没显示过**：`#toast` 在 HTML 里写死 `hidden`，`toast()` 只改 `className`，`hidden` 的 `display:none` 一直压着 `.toast.show`。发布开始、取消失败、通知自检这些反馈实际上一次都没让人看见。去掉 `hidden`，改用 `.toast` 自带的 `opacity` + `pointer-events` 控制，同时补 `role=status aria-live=polite`。
+- **"今天"筛选错开 8 小时**：库里时间戳是 UTC 带 `+00:00`，而前端按本地时间拼了不带偏移的字符串，字符串比较让东八区的"今天"从前一天 16:00 才开始（实测"今天"少了 8 条）。改为前端传 `toISOString()`，后端 SQL 两边统一 `datetime()` 归一到 UTC，`since/until` 还改成 `datetime` 参数，乱传直接 422。
 - 移动端卡片首轮压缩只到 224px，达不到"明显变矮"的目标，第二轮才把版本两行并组压到 200px。
 
 ## 3. 还能改的点

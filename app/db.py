@@ -212,10 +212,12 @@ def list_deploys(limit: int = 50, service: str | None = None,
                      " OR service_name LIKE ?)")
         args.extend([like, like, like, like])
     if since:
-        where.append("COALESCE(started_at, queued_at) >= ?")
+        # 统一交给 SQLite 的 datetime() 解析：库里是 UTC 带 +00:00，前端传的是带 Z/偏移的 ISO，
+        # 两边都归一成 UTC 秒级再比，避免"今天"被时区错开 8 小时
+        where.append("datetime(COALESCE(started_at, queued_at)) >= datetime(?)")
         args.append(str(since))
     if until:
-        where.append("COALESCE(started_at, queued_at) <= ?")
+        where.append("datetime(COALESCE(started_at, queued_at)) <= datetime(?)")
         args.append(str(until))
     sql = "SELECT * FROM deploys"
     if where:

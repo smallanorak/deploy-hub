@@ -52,6 +52,7 @@
     meta: null,
     services: [],
     queue: [],             // 队列明细（meta.queue），点顶栏「排队 N」看
+    queueSig: "",          // 队列成员签名，成员不变时只刷新等待时间
     user: null,            // { name, role }，匿名时为 null
     active: null,          // { deployId, serviceName, esReader, pollTimer, done }
     detailTab: "steps",
@@ -329,7 +330,20 @@
         els.queuePanel.hidden = true;
       }
       state.queue = meta.queue || [];
-      if (!els.queuePanel.hidden) renderQueuePanel();
+      if (!els.queuePanel.hidden) {
+        // 队列成员没变就只刷新等待秒数，避免每 5 秒把面板整块重绘（会把正在点的按钮顶掉）
+        var sig = state.queue.map(function (i) { return i.deploy_id + ":" + i.position; }).join("|");
+        if (sig !== state.queueSig) {
+          state.queueSig = sig;
+          renderQueuePanel();
+        } else {
+          var rows = els.queueList.querySelectorAll(".queue-row");
+          state.queue.forEach(function (item, idx) {
+            var cell = rows[idx] && rows[idx].querySelector(".queue-wait");
+            if (cell) cell.textContent = item.waited_sec + "s";
+          });
+        }
+      }
       state.user = meta.user || null;
       if (state.user) {
         els.userChip.hidden = false;
@@ -915,14 +929,13 @@
     if (!state.active.lines) state.active.lines = [];
     var f = logFilterState();
     var frag = document.createDocumentFragment();
-    var shown = 0;
     String(text).split("\n").forEach(function (ln) {
       if (ln === "") return;
       state.active.lines.push(ln);
-      if (lineVisible(ln, f)) { frag.appendChild(buildLogNode(ln, f.kw)); shown++; }
+      if (lineVisible(ln, f)) frag.appendChild(buildLogNode(ln, f.kw));
     });
     els.activeLog.appendChild(frag);
-    updateLogFilterCount(f, shown);
+    updateLogFilterCount(f);
     autoScroll(els.activeLog);
   }
 
@@ -941,13 +954,14 @@
     return true;
   }
 
-  function updateLogFilterCount(f, shown) {
+  function updateLogFilterCount(f) {
     var total = (state.active && state.active.lines && state.active.lines.length) || 0;
     if (!f.kw && !f.errorsOnly) {
       els.logFilterCount.textContent = "";
       return;
     }
-    els.logFilterCount.textContent = "命中 " + shown + " / " + total + " 行";
+    // 直接数面板里现存的可见行：流式追加时分批统计会算少
+    els.logFilterCount.textContent = "命中 " + els.activeLog.children.length + " / " + total + " 行";
   }
 
   // 筛选条件变化时按原始行重刷一次（保留全部原始内容，不清空）
@@ -957,12 +971,11 @@
     var f = logFilterState();
     els.activeLog.innerHTML = "";
     var frag = document.createDocumentFragment();
-    var shown = 0;
     lines.forEach(function (ln) {
-      if (lineVisible(ln, f)) { frag.appendChild(buildLogNode(ln, f.kw)); shown++; }
+      if (lineVisible(ln, f)) frag.appendChild(buildLogNode(ln, f.kw));
     });
     els.activeLog.appendChild(frag);
-    updateLogFilterCount(f, shown);
+    updateLogFilterCount(f);
     autoScroll(els.activeLog);
   }
 
@@ -1027,11 +1040,10 @@
   }
 
   // ---------- 历史记录 ----------
-  // 时间快捷筛选：今天 / 近 7 天，换算成本地时间边界传给 since/until
+  // 时间快捷筛选：今天 / 近 7 天。后端存的是 UTC，这里统一按 UTC 边界传，
+  // 否则东八区的"今天"会被错算成从前一天 16:00 开始
   function isoLocal(d) {
-    var p = function (n) { return (n < 10 ? "0" : "") + n; };
-    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
-      "T" + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+    return d.toISOString().slice(0, 19) + "Z";
   }
 
   function historyRange() {

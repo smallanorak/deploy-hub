@@ -57,6 +57,14 @@ class HistoryFilterCase(unittest.TestCase):
         self.assertEqual(len(db.list_deploys(q="other")), 1)
         self.assertEqual(db.list_deploys(q="查不到的zzz"), [])
 
+    def test_offset_boundary_normalized_to_utc(self):
+        """库里存 UTC 带 +00:00，前端传东八区偏移，边界必须按同一时刻比较。"""
+        self._mk("ggg777hhh888", "demo", "2026-12-12T15:59:59+00:00", "success", "abc444")
+        rows = db.list_deploys(since="2026-12-13T00:00:00+08:00")
+        ids = {r["id"] for r in rows}
+        self.assertIn("ccc333ddd444", ids)      # 2026-12-13T00:00:01 UTC，晚于边界
+        self.assertNotIn("ggg777hhh888", ids)   # 差 1 秒，落在边界前
+
 
 if __name__ == "__main__":
     unittest.main()
