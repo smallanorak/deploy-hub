@@ -1122,6 +1122,11 @@ body.has-bulk { padding-bottom: 76px; }
   height: 40px;
   font-size: var(--fs-md);
 }
+.cmdk-box input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, .15);
+}
 .cmdk-list {
   margin: 8px 0 0;
   padding: 0;
