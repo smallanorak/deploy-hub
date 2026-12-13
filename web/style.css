@@ -753,15 +753,30 @@ code, pre, .mono { font-family: var(--font-mono); }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 500; }
 
-.drawer-body { flex: 1; overflow-y: auto; padding: var(--sp-16) var(--sp-24) var(--sp-24); }
+.drawer-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--sp-16) var(--sp-24) var(--sp-24);
+}
 .drawer-body .tab-pane {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
-#tab-steps { padding: var(--sp-12); display: flex; flex-direction: column; gap: var(--sp-8); }
+#tab-steps {
+  padding: var(--sp-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
 #tab-steps .step { flex: none; }
-#tab-log { height: 100%; min-height: 320px; border-radius: var(--r-md); }
+/* 日志页撑满抽屉剩余高度，不用再固定 320px 留一大片空白 */
+#tab-log { flex: 1 1 auto; height: auto; min-height: 240px; border-radius: var(--r-md); }
 
 /* ---------- 空态 ---------- */
 .empty-hint {
