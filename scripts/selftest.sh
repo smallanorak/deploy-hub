@@ -6,9 +6,13 @@
 set -uo pipefail
 
 BASE="${1:-http://www.nohub.site}"
-HUB_TOKEN="${HUB_TOKEN:-6780b32d5909db7189978985d9e5cfa2}"
-LOGS_USER="${LOGS_USER:-admin}"
-LOGS_PASS="${LOGS_PASS:-d63688e3fb5081b4}"
+# 凭据一律从环境变量注入，仓库里不留默认值：
+#   HUB_TOKEN        deploy-hub 平台访问令牌（有发布权限，勿入库）
+#   LOGS_USER/LOGS_PASS  日志平台 Basic Auth 账号
+#   ERP_DEMO_USER/ERP_DEMO_PASSWORD  LiteERP 演示账号
+HUB_TOKEN="${HUB_TOKEN:-}"
+LOGS_USER="${LOGS_USER:-}"
+LOGS_PASS="${LOGS_PASS:-}"
 
 PASS=0
 FAIL=0
@@ -16,6 +20,7 @@ declare -a FAILED
 
 ok()   { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); printf '  \033[31mFAIL\033[0m %s — %s\n' "$1" "${2:-}"; }
+skip() { printf '  \033[33mSKIP\033[0m %s\n' "$1"; }
 
 # check <名称> <期望状态> <curl参数...>
 check_code() {
@@ -38,8 +43,12 @@ echo "== 自测开始 $(date '+%F %T')  BASE=$BASE =="
 echo
 echo "[1/10] deploy-hub（发布平台 /hub/）"
 check_code "平台首页可访问" 200 "$BASE/hub/"
+if [ -n "$HUB_TOKEN" ]; then
 check_json "服务清单数量=9" 'length' 9 -H "Authorization: Bearer $HUB_TOKEN" "$BASE/hub/api/services"
 check_json "最近一次发布状态" '.[0].status' "success" -H "Authorization: Bearer $HUB_TOKEN" "$BASE/hub/api/deploys?limit=1"
+else
+skip "未配置 HUB_TOKEN，跳过发布平台接口检查"
+fi
 
 echo
 echo "[2/10] faq-platform（8082 业务 / 8085 管理）"
@@ -70,11 +79,20 @@ if [ -n "$ASSET" ]; then check_code "控制台静态资源 $ASSET" 200 "$BASE$AS
 echo
 echo "[4/10] lite-erp（8081 后端 + /erp/ 前端）"
 check_code "后端健康 /actuator/health" 200 http://127.0.0.1:8081/actuator/health
-ERP=$(curl -s -m 15 -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' -d '{"username":"admin","password":"Erp@2026"}')
-ET=$(echo "$ERP" | jq -r '.data.token // empty')
-if [ -n "$ET" ]; then ok "admin 登录成功（账套 demo）"; else bad "admin 登录" "响应：$(echo "$ERP" | head -c 200)"; fi
+ERP_USER=${ERP_DEMO_USER:-}
+ERP_PASS=${ERP_DEMO_PASSWORD:-}
+if [ -z "$ERP_USER" ] || [ -z "$ERP_PASS" ]; then
+  skip "未配置 ERP_DEMO_USER / ERP_DEMO_PASSWORD，跳过登录检查"
+  ET=""
+else
+  ERP=$(curl -s -m 15 -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' -d "{\"username\":\"$ERP_USER\",\"password\":\"$ERP_PASS\"}")
+  ET=$(echo "$ERP" | jq -r '.data.token // empty')
+  if [ -n "$ET" ]; then ok "ERP 演示账号登录成功"; else bad "ERP 登录" "响应：$(echo "$ERP" | head -c 200)"; fi
+fi
+if [ -n "${ET:-}" ]; then
 check_json "物料主数据接口可用" '.code' 0 -H "Authorization: Bearer $ET" "$BASE/api/md/materials?page=1&size=5"
 check_json "库存查询接口可用" '.code' 0 -H "Authorization: Bearer $ET" "$BASE/api/inv/stocks?page=1&size=5"
+fi
 check_code "前端首页 /erp/" 200 "$BASE/erp/"
 
 echo
@@ -86,9 +104,11 @@ check_code "移动端入口 /erp/#/mobile（同一 SPA）" 200 "$BASE/erp/"
 
 echo
 echo "[6/10] tcm-clinic（8084 后端 + /tcm/ 前端）"
-TCM=$(curl -s -m 15 -X POST "$BASE/tcm/api/web/auth/login" -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin123"}')
+TCM_USER=${TCM_DEMO_USER:-doctor}
+TCM_PASS=${TCM_DEMO_PASSWORD:-123456}
+TCM=$(curl -s -m 15 -X POST "$BASE/tcm/api/web/auth/login" -H 'Content-Type: application/json' -d "{\"username\":\"$TCM_USER\",\"password\":\"$TCM_PASS\"}")
 TT=$(echo "$TCM" | jq -r '.data.token // empty')
-if [ -n "$TT" ]; then ok "admin/admin123 登录成功"; else bad "TCM 登录" "响应：$(echo "$TCM" | head -c 200)"; fi
+if [ -n "$TT" ]; then ok "TCM 演示账号登录成功（$TCM_USER）"; else bad "TCM 登录" "响应：$(echo "$TCM" | head -c 200)"; fi
 check_code "就诊列表未带 token 返回 401" 401 "$BASE/tcm/api/web/visits"
 check_code "就诊列表带 token 返回 200" 200 -H "Authorization: Bearer $TT" "$BASE/tcm/api/web/visits"
 check_code "前端首页 /tcm/" 200 "$BASE/tcm/"
@@ -106,8 +126,12 @@ check_code "H5 静态资源目录" 200 "$BASE/xiushenji/index.html"
 echo
 echo "[9/10] 日志平台（/logs/）"
 check_code "未授权访问返回 401" 401 "$BASE/logs/"
+if [ -n "$LOGS_USER" ] && [ -n "$LOGS_PASS" ]; then
 check_code "Basic Auth 后可访问" 200 -u "$LOGS_USER:$LOGS_PASS" "$BASE/logs/"
 check_json "日志平台服务列表包含 faq-platform" '[.services[] | select(.name=="faq-platform")] | length' 1 -u "$LOGS_USER:$LOGS_PASS" "$BASE/logs/api/services"
+else
+skip "未配置 LOGS_USER / LOGS_PASS，跳过日志平台鉴权检查"
+fi
 
 echo
 echo "[10/10] 端口与进程占用"
