@@ -1,5 +1,7 @@
 # deploy-hub
 
+> 当前版本 `0.1.0`（2026-12-18），变更记录见 [CHANGELOG.md](CHANGELOG.md)，许可为 [MIT](LICENSE)。
+
 轻量级自托管发布平台：FastAPI 后端 + 无构建链原生单页前端。替代 Jenkins / Drone / ArgoCD 这类重型 CI，
 面向「界面点一下 → git 拉代码 → 构建 → 部署 → 健康检查 → 轮转清理旧版本」的定制流水线。
 
