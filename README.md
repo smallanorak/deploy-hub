@@ -15,7 +15,7 @@
 
 deploy-hub 只做这件事：单个 FastAPI 进程 + SQLite，子进程串行跑流水线，日志经 SSE 实时回显。不引入消息队列、不引入容器编排、不要求 Kubernetes，也不需要前端构建工具。
 
-> 如果它替你省下了给五个服务各写一条 Jenkinsfile 的时间，[点个 Star](https://github.com/smallanorak/deploy-hub) 就行。
+> 如果它替你省下了给五个服务各写一条 Jenkinsfile 的时间，欢迎点个 [Star](https://github.com/smallanorak/deploy-hub)，非常感谢。
 
 ## 界面
 
@@ -126,7 +126,7 @@ tests/    # 全链路冒烟 + 轮转/队列/回滚/webhook 单测
 
 <div align="center">
 
-**如果 deploy-hub 替你省下了搭一套发布流水线的时间，点个 Star 让更多人看到它。**
+**如果 deploy-hub 替你省下了搭一套发布流水线的时间，欢迎点个 Star；每一份认可都是继续维护下去的动力。**
 
 [![Star](https://img.shields.io/github/stars/smallanorak/deploy-hub?style=social)](https://github.com/smallanorak/deploy-hub/stargazers)
 
