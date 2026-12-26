@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth, db, events, guard, notify, preview, service_store, webhook
+from . import __version__
 from .auth import User, client_ip, require, resolve
 from .executor import terminate_all
 from .runner import QueueFullError, runner
@@ -53,7 +54,7 @@ async def lifespan(_: FastAPI):
         guard.release_instance_lock(LOCK_PATH)
 
 
-APP_VERSION = "0.3.0"
+APP_VERSION = __version__
 
 app = FastAPI(title="deploy-hub", version=APP_VERSION, lifespan=lifespan)
 

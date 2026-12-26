@@ -5,6 +5,7 @@
 `Python 3.10+` · `FastAPI` · `SQLite` · `原生单页前端（无构建链）` · `MIT`
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![version](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab)](requirements.txt)
 [![Stars](https://img.shields.io/github/stars/smallanorak/deploy-hub?style=social)](https://github.com/smallanorak/deploy-hub/stargazers)
 
