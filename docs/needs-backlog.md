@@ -27,7 +27,7 @@
 |---|---|---|
 | N1 | 卡片只反映"最近一次发布结果"，无接口聚合线上进程当前存活状态（端口 LISTEN / systemd active / 最近健康检查）；`/api/services` 无健康状态字段，也无 `/api/services/health` 聚合探测接口 | 服务发完就离线，进程挂了要人工点进去才发现；"该不该现在看"缺第一手信号 |
 | N2 | `/api/deploys/{id}/log` 只有 `offset` 增量，无后端 `grep`/阶段/`tail` 参数；大日志虽截断 5000 行，但全量回到前端后本地过滤（`main.py:706`） | 服务多、日志长时浏览器渲染与排查成本高，弱网更明显 |
-| N4 | 每次构建全量：Maven `.m2`、`node_modules` 不跨发布复用，配置无 `cache_dirs`/缓存失效字段（`settings.py`、`runner.py`） | 单机磁盘与构建时长双高，重构建服务排队更久 |
+| N4 | workdir 内可再生依赖目录（如 `node_modules`）不跨发布复用，配置无 `cache_dirs`/缓存失效字段（`settings.py`、`runner.py`） | 单机磁盘与构建时长双高，重构建服务排队更久 |
 | N8 | 服务无 `environment` 字段，不能区分 dev/staging/prod，列表与历史无法按环境过滤 | 服务增多后环境混在一起，误发布风险上升 |
 | N9 | `group` 目前仅前端分组显示，无"按组顺序发布、任一失败即停"的编排能力 | 有前后端依赖关系的服务只能逐个手动发 |
 | N10 | 无服务级定时发布（cron）入口与调度 | 夜间定时构建/发布需人工触发 |
@@ -81,9 +81,10 @@
 ### P1 — 稳定性与体验打磨
 
 **N4 构建缓存**
-- 需求：服务级 `build.cache_dirs`（如 `.m2`、`node_modules`），发布前从 `workspace/.cache/<svc>/` 还原、成功后打包回写；按 lock 文件哈希失效；`build.cache_disable` 可关闭。
+- 需求：服务级 `build.cache_dirs`（相对 workdir 的可再生依赖目录，如 `node_modules`），发布前从 `workspace/.cache/<svc>/` 还原、成功后回写；按锁文件哈希判定命中/失效；`build.cache_disable` 可关闭以复现干净构建。
 - 现状依据：线上 5 个 jar 每次全量 Maven 打包、4 个静态前端每次全量 `npm ci`，典型构建 16~31 秒；单机 3.7G 内存下重构建并行受 `weight` 限制。
-- 验收要点：缓存命中/未命中日志可辨；脏构建可通过关闭缓存复现；缓存目录纳入轮转清理。
+- 验收要点：缓存命中/未命中日志可辨；脏构建可通过关闭缓存复现；孤儿缓存目录纳入 cleanup 清理。
+- 落地（0.3.4）：新增 `app/build_cache.py`（prepare/persist/prune + 锁哈希/slug/越界校验）；`runner._build` 执行命令前还原、成功后回写，失败/取消不回写；cleanup 阶段清理孤儿缓存目录；`service_store` 校验 `cache_dirs` 为字符串列表且不得越界、`cache_disable` 为布尔。Maven 本地仓库维持全局 `~/.m2` 共享，不纳入服务级缓存。12 条台账用例全部通过，全量 216 单测通过（1 skip）。
 
 **N5 取消/回滚交互统一**
 - 需求：原生 `confirm()` 替换为页面自定义二次确认弹窗，写明将覆盖当前版本/撤销的任务；危险操作红色口径与现有 `btn-danger` 一致。

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import auth, db, events, notify
+from . import auth, build_cache, db, events, notify
 from .cleanup import prune_logs, rotate_dirs
 from .deployers import DISPATCH, PREFLIGHT, ROLLBACK, rollback_to_release, wait_health
 from .executor import build_executor
@@ -315,6 +315,8 @@ class Runner:
             keep = int(service.get("keep_count", 3))
             if service["deploy_type"] in ("jar", "static"):
                 rotate_dirs(settings.releases_dir / service["name"], keep, log)
+            active_names = {s["name"] for s in settings.services}
+            build_cache.prune(settings.workspace_dir / ".cache", active_names, log)
             log_removed = prune_logs(settings.data_dir / "logs",
                                      int(getattr(settings, "log_keep_days", 14)),
                                      int(getattr(settings, "log_keep_min", 50)), log)
@@ -588,10 +590,13 @@ class Runner:
         if not cmd:
             log("[build] 空命令，跳过")
             return
+        cache_root = settings.workspace_dir / ".cache" / service["name"]
+        build_cache.prepare(build, workdir, cache_root, log)
         log(f"[build] {cmd}  (cwd={workdir})")
         rc = exec_sync(cmd, cwd=workdir)
         if rc != 0:
             raise RuntimeError(f"构建命令失败 (rc={rc})")
+        build_cache.persist(build, workdir, cache_root, log)
 
     @staticmethod
     def _remote_probe(url: str, branch: str, log, cancel: threading.Event):

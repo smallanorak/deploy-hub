@@ -104,6 +104,19 @@ def validate(svc: Any) -> dict[str, Any]:
     build = svc.get("build") or {}
     _require(isinstance(build, dict), "build 必须是映射")
 
+    cache_dirs = build.get("cache_dirs")
+    if cache_dirs is not None:
+        _require(isinstance(cache_dirs, list) and all(isinstance(x, str) for x in cache_dirs),
+                 "build.cache_dirs 必须是字符串列表（相对 workdir 的依赖目录）")
+        for rel in cache_dirs:
+            p = Path(rel)
+            is_abs = p.is_absolute() or rel.startswith(("/", "\\")) or bool(re.match(r"^[A-Za-z]:", rel))
+            _require(not is_abs and ".." not in p.parts,
+                     f"cache_dirs 路径必须相对 workdir 且不得越界：{rel}")
+    cache_disable = build.get("cache_disable")
+    if cache_disable is not None:
+        _require(isinstance(cache_disable, bool), "build.cache_disable 必须是布尔值")
+
     if dtype == "jar":
         jar = svc.get("jar") or {}
         _require(isinstance(jar, dict), "jar 必须是映射")

@@ -24,6 +24,8 @@ README 只保留上手需要的部分，细节都在这里。
 | `build.command` | 构建命令（cwd = `build.workdir`）；`build.skip: true` 跳过 |
 | `build.artifact` | jar 形态的产物相对路径（相对仓库根） |
 | `build.timeout_sec` | 单条命令硬超时（秒），默认 1800；超时杀进程树并判失败 |
+| `build.cache_dirs` | 可选，相对 `build.workdir` 的可再生依赖目录列表（如 `["node_modules"]`）；构建前还原、成功后回写，按锁文件哈希判定命中/失效；空列表不启用缓存 |
+| `build.cache_disable` | 可选布尔，默认 `false`；`true` 时跳过缓存还原与回写，用于复现干净构建 |
 | `jar.runtime` | `systemd` / `nohup` / `none` |
 | `jar.install_dir` | systemd 形态落包目录，平台只拷包并 `systemctl restart` |
 | `jar.service_name` | systemd 单元名；环境变量与 JAVA_OPTS 由单元的 EnvironmentFile 管理 |
@@ -176,7 +178,7 @@ server:
 `GET /healthz` 不需要令牌，给 systemd / 负载均衡 / 监控探活用：
 
 ```json
-{"status":"ok","version":"0.3.3","uptime_sec":81234,"engine_status":"idle","running":0,
+{"status":"ok","version":"0.3.4","uptime_sec":81234,"engine_status":"idle","running":0,
  "queue_len":0,"max_parallel":3,"disk_free_gb":12.4,"disk_level":"ok",
  "mem_used_mb":null,"mem_max_mb":null,"mem_percent":null,"db_ok":true,"db_error":""}
 ```

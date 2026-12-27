@@ -4,6 +4,13 @@
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。当前版本以 `app/__init__.py` 的 `__version__` 为准，
 `/api/meta` 与 `/healthz` 返回的就是它。
 
+## [0.3.4] - 2026-12-27（内部迭代）
+
+### Added
+
+- 构建依赖目录缓存：服务级 `build.cache_dirs`（相对 workdir，如 `node_modules`），构建前从 `workspace/.cache/<服务名>/` 还原、成功后回写，按锁文件哈希判定命中/失效；`build.cache_disable: true` 可跳过缓存复现干净构建。
+- 孤儿缓存目录纳入 cleanup 清理；未配置 `cache_dirs` 的服务行为保持不变。Maven 本地仓库仍走全局 `~/.m2`，不纳入服务级缓存。
+
 ## [0.3.3] - 2026-12-27（内部迭代）
 
 ### Added

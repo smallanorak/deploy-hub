@@ -91,6 +91,11 @@ services:
       artifact: "faq-platform-server/target/faq-platform-server.jar"
       # 单条命令硬超时（秒），默认 1800；卡死的编译不会永久占住发布队列
       timeout_sec: 1800
+      # 可选：缓存 workdir 内可再生的依赖目录（相对 workdir），如 ["node_modules"]；
+      # 构建前还原、成功后回写，按 package-lock/yarn/pnpm 锁文件哈希判定命中/失效。
+      # cache_disable: true 时跳过缓存，复现干净构建。Maven 本地仓库仍走全局 ~/.m2，不纳入本缓存。
+      # cache_dirs: ["node_modules"]
+      # cache_disable: false
     jar:
       runtime: systemd            # systemd | nohup | none
       service_name: faq-platform

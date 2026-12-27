@@ -59,6 +59,23 @@ class ServiceGroupCase(unittest.TestCase):
         with self.assertRaises(ConfigError):
             validate(base(archived="yes"))
 
+    def test_cache_dirs_must_be_string_list(self):
+        with self.assertRaises(ConfigError):
+            validate(base(build={"cache_dirs": "node_modules"}))
+
+    def test_cache_dirs_rejects_unsafe_rel(self):
+        for rel in ("../escape", "/abs/path", "C:\\abs\\path"):
+            with self.assertRaises(ConfigError, msg=rel):
+                validate(base(build={"cache_dirs": [rel]}))
+
+    def test_cache_disable_must_be_bool(self):
+        with self.assertRaises(ConfigError):
+            validate(base(build={"cache_disable": "yes"}))
+
+    def test_cache_config_valid(self):
+        svc = validate(base(build={"cache_dirs": ["node_modules"], "cache_disable": False}))
+        self.assertEqual(svc["build"]["cache_dirs"], ["node_modules"])
+
 
 if __name__ == "__main__":
     unittest.main()
