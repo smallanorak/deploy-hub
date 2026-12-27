@@ -2419,8 +2419,8 @@
           '<span class="t-clock">' + esc(fmtClock(d.started_at || d.queued_at)) + "</span>" +
         "</td>" +
         '<td class="cell-service" data-label="服务">' + esc(d.service_name) + "</td>" +
-        '<td data-label="分支"><code class="chip">' + esc(d.branch || "—") + "</code></td>" +
-        '<td class="cell-muted" data-label="触发" title="' + esc(d.trigger || "") + '">' +
+        '<td class="col-branch" data-label="分支"><code class="chip">' + esc(d.branch || "—") + "</code></td>" +
+        '<td class="col-actor cell-muted" data-label="触发" title="' + esc(d.trigger || "") + '">' +
           esc(triggerText) + modeTag + "</td>" +
         "<td data-label=\"状态\">" + statusBadge(d.status) + "</td>" +
         '<td data-label="Commit"><code class="commit">' + esc(shortCommit(d.commit)) + "</code></td>" +

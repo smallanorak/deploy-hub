@@ -303,6 +303,18 @@
 .table .col-state { width: 108px; }
 .table .col-service { width: 168px; }
 
+/* 发布记录：错误摘要单行省略，行内动作跟在后面 */
+.table .err-cell { max-width: 300px; }
+.table .err-text {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  color: var(--failed);
+}
+
 /* 服务行 */
 .svc-name { display: block; font-weight: 600; color: var(--text); }
 .svc-desc {
