@@ -283,6 +283,8 @@
 .table .muted { color: var(--text-muted); }
 
 .table .col-pick { width: 34px; }
+.table th.col-pick,
+.table td.col-pick { padding-left: 10px; padding-right: 0; }
 .table .col-act {
   width: 1%;
   white-space: nowrap;
