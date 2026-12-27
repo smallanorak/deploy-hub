@@ -116,7 +116,7 @@ services:
     enabled: true
     executor: local
     git:
-      url: https://github.com/smallanorak/liteerp.git
+      url: https://github.com/smallanorak/lite-erp.git
       branch: main
     deploy_type: jar
     port: 8080
