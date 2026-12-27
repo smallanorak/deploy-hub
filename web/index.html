@@ -14,6 +14,34 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+  <!-- 登录闸门：库里配了账号且未登录时全屏显示，登录成功后隐藏 -->
+  <div class="login-gate" id="login-gate" hidden>
+    <form class="login-card" id="login-form" autocomplete="on">
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true">▲</span>
+        <span class="brand-name">deploy-hub</span>
+        <span class="brand-version" id="login-version"></span>
+      </div>
+      <h2 class="login-title">登录</h2>
+      <p class="login-sub muted">用管理员分配的账号登录；账号由管理员在「用户管理」里创建。</p>
+      <label class="login-field">
+        <span>账号</span>
+        <input type="text" id="login-user" name="username" autocomplete="username"
+               spellcheck="false" required />
+      </label>
+      <label class="login-field">
+        <span>密码</span>
+        <input type="password" id="login-pass" name="password" autocomplete="current-password"
+               required />
+      </label>
+      <p class="login-err" id="login-err" hidden></p>
+      <button type="submit" class="btn btn-primary login-submit" id="login-submit">登录</button>
+      <button type="button" class="login-token-link" id="login-token-link">
+        改用访问令牌（脚本 / CI 场景）
+      </button>
+    </form>
+  </div>
+
   <header class="topbar">
     <div class="topbar-left">
       <span class="brand-mark" aria-hidden="true">▲</span>
@@ -44,7 +72,15 @@
       <div class="topbar-more" id="topbar-more">
         <button type="button" id="audit-open" class="btn btn-ghost btn-small" hidden>审计</button>
         <button type="button" id="notify-open" class="btn btn-ghost btn-small" hidden title="给已配置的通知渠道各发一条测试消息">通知自检</button>
-        <span class="user-chip" id="user-chip" hidden></span>
+        <div class="user-menu" id="user-menu" hidden>
+          <button type="button" id="user-chip" class="user-chip" aria-expanded="false"
+                  aria-haspopup="true"></button>
+          <div class="user-drop" id="user-drop" hidden>
+            <button type="button" class="drop-item" id="user-admin" hidden>用户管理</button>
+            <button type="button" class="drop-item" id="user-pwd">修改密码</button>
+            <button type="button" class="drop-item" id="user-logout">退出登录</button>
+          </div>
+        </div>
         <div class="token-box" id="token-box" hidden>
           <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
           <div class="token-fields" id="token-fields">
@@ -264,6 +300,66 @@
       <div class="modal-actions">
         <button type="button" id="confirm-cancel" class="btn btn-ghost">取消</button>
         <button type="button" id="confirm-ok" class="btn btn-danger">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 用户管理：仅管理员可见，开发账户点了不出现入口 -->
+  <div class="modal-mask" id="users-modal" hidden>
+    <div class="modal modal-wide">
+      <h3>用户管理</h3>
+      <p class="modal-sub">管理员可管全部账号；开发账户能发布、回滚、看日志，但不能管人。</p>
+      <div class="users-table-wrap">
+        <table class="users-table">
+          <thead>
+            <tr><th>账号</th><th>角色</th><th>状态</th><th>最近登录</th><th>操作</th></tr>
+          </thead>
+          <tbody id="users-body"></tbody>
+        </table>
+      </div>
+      <form class="users-add" id="users-add-form" autocomplete="off">
+        <strong class="users-add-title">新增账号</strong>
+        <div class="users-add-fields">
+          <input type="text" id="new-username" placeholder="账号（3-32 位字母数字下划线）"
+                 spellcheck="false" required />
+          <input type="text" id="new-display" placeholder="显示名（可空）" />
+          <input type="password" id="new-password" placeholder="初始密码（至少 8 位，含字母和数字）"
+                 autocomplete="new-password" required />
+          <select id="new-role">
+            <option value="operator">开发账户（operator）</option>
+            <option value="admin">管理员（admin）</option>
+          </select>
+          <button type="submit" class="btn btn-primary" id="new-user-submit">创建</button>
+        </div>
+        <p class="users-add-err" id="users-add-err" hidden></p>
+      </form>
+      <div class="modal-actions">
+        <button type="button" id="users-close" class="btn btn-ghost">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 修改自己的密码 -->
+  <div class="modal-mask" id="pwd-modal" hidden>
+    <div class="modal">
+      <h3 id="pwd-title">修改密码</h3>
+      <p class="modal-sub" id="pwd-sub">改完密码后，其它设备上的登录会自动失效。</p>
+      <label class="login-field">
+        <span>原密码</span>
+        <input type="password" id="pwd-old" autocomplete="current-password" />
+      </label>
+      <label class="login-field">
+        <span>新密码</span>
+        <input type="password" id="pwd-new" autocomplete="new-password" />
+      </label>
+      <label class="login-field">
+        <span>确认新密码</span>
+        <input type="password" id="pwd-confirm" autocomplete="new-password" />
+      </label>
+      <p class="login-err" id="pwd-err" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="pwd-cancel" class="btn btn-ghost">取消</button>
+        <button type="button" id="pwd-save" class="btn btn-primary">保存</button>
       </div>
     </div>
   </div>

@@ -122,8 +122,8 @@ server:
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/meta` | 版本、引擎状态、当前发布、正在运行列表 `running`、并发上限 `max_parallel`、队列长度、是否鉴权、当前身份、磁盘余量 `disk_free_gb`、平台自检提示 `warnings` |
-| GET | `/api/me` | 当前用户与角色 |
+| GET | `/api/meta` | 版本、引擎状态、当前发布、正在运行列表 `running`、并发上限 `max_parallel`、队列长度、是否鉴权 `auth_enabled`、是否已开账号登录 `login_enabled`、当前身份、磁盘余量 `disk_free_gb`、平台自检提示 `warnings` |
+| GET | `/api/me` | 当前身份：`name` / `role` / `source`（`token` 或 `session`）/ `must_change_password` / `auth_enabled` |
 | GET | `/api/summary` | 一屏概览：每个服务与远端最新提交的关系（`current` / `behind` / `unknown` / `first` / `na`）、24h 失败数、队列与并发额度；远端按 3 并发查询且缓存 60 秒，读不到降级为 `unknown` 不报错 |
 | GET | `/api/metrics?days=7` | 近 N 天（1~90）已结束发布的成绩：整体与按服务的 `total` / `success` / `failed` / `success_rate` / `p50_ms` / `p95_ms`；只算 `success` 与 `failed`，排队中与运行中没有耗时 |
 | GET | `/api/services` | 服务列表（含最近一次发布、线上当前版本 `current`、耗时中位数 `typical_ms`、最近 10 次结果 `recent`、排队/进行中、webhook 是否开启、健康检查摘要 `healthcheck`） |
@@ -144,10 +144,29 @@ server:
 | GET | `/api/audit?limit=50&offset=0&actor=&action=` | 审计日志（仅 admin） |
 | GET | `/api/notify` | 已配置的通知渠道（地址打码、是否加签）与默认策略 |
 | POST | `/api/notify/test?only=feishu,wecom` | 通知自检：给每个渠道各发一条测试消息，返回逐条 `{type,url,ok,status,ms,detail}`（仅 admin） |
+| POST | `/api/auth/login` | 账号密码登录，body `{username,password}` → `{token,expires_at,user}`；口令错 401、账号停用 403、连错过多 429 |
+| POST | `/api/auth/logout` | 退出登录，删除当前会话 |
+| POST | `/api/auth/password` | 改自己的口令，body `{old_password,new_password}`；成功后只保留当前会话 |
+| GET | `/api/users` | 账号列表，不含口令哈希（仅 admin） |
+| POST | `/api/users` | 新增账号，body `{username,password,role,display_name}` → 201；重名 409、口令不合规 400（仅 admin） |
+| PATCH | `/api/users/{id}` | 改角色/启停/显示名/重置口令；不能动自己、不能停用或降级最后一个管理员（仅 admin） |
+| DELETE | `/api/users/{id}` | 删除账号并清掉其会话（仅 admin） |
 
-设置令牌后，请求带 `Authorization: Bearer <token>`；前端令牌存 `localStorage`（key `dh_token`）。
-页面支持 `?token=<token>` 直达登录：前端读取后写入 `localStorage` 并从地址栏抹掉。已保存令牌时顶栏只显示「令牌」按钮，点开才出现输入框；接口返回 401 时输入框自动展开。
-令牌对应 `server.users` 里的身份，顶栏显示「名字 · 角色」；退出登录清掉令牌即可。
+鉴权有两条通道，最终都是 `Authorization: Bearer <token>`：
+
+- **账号密码**：`POST /api/auth/login` 换回会话令牌（默认 12 小时滑动续期，绝对上限 30 天），人在浏览器里用；前端存 `localStorage`（key `dh_token`）。
+- **访问令牌**：`DEPLOY_HUB_TOKEN` 或 `server.users[].token`，脚本 / CI / 巡检用。
+
+`GET /api/meta` 的 `login_enabled` 为 `true` 时，页面主入口是登录卡片，令牌框收起，只保留「改用访问令牌」入口；为 `false` 时行为与 0.3.x 一致。页面支持 `?token=<token>` 直达：前端读取后写入 `localStorage` 并从地址栏抹掉。接口返回 401 时，账号通道会亮出登录卡片，令牌通道会展开输入框。账号相关策略与初始化见 [账号登录与用户管理](LOGIN.md)。
+
+## 账号相关环境变量
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DEPLOY_HUB_ADMIN_USER` | `admin` | 首次初始化时建的管理员用户名 |
+| `DEPLOY_HUB_ADMIN_PASSWORD` | 空 | 管理员初始口令；空则生成临时口令打到启动日志并置「必须改密」（仅在库中无账号时使用） |
+| `DEPLOY_HUB_DEV_USERS` | 空 | `用户名:口令,用户名:口令`，一次建多个开发账户（`operator`），同样只在库中无账号时生效 |
+| `DEPLOY_HUB_SESSION_HOURS` | `12` | 会话有效期小时数；持续使用会滑动续期，总时长不超过 30 天 |
 
 ## 发布队列
 

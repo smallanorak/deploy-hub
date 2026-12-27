@@ -5,7 +5,7 @@
 `Python 3.10+` · `FastAPI` · `SQLite` · `原生单页前端（无构建链）` · `MIT`
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![version](https://img.shields.io/badge/version-0.3.6-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.4.0-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab)](requirements.txt)
 [![Stars](https://img.shields.io/github/stars/smallanorak/deploy-hub?style=social)](https://github.com/smallanorak/deploy-hub/stargazers)
 
@@ -107,16 +107,19 @@ tests/    # 全链路冒烟 + 轮转/队列/回滚/webhook 单测
 ## 安全边界
 
 - `.env`、`config/services.local.yaml`、`data/`、`releases/`、`workspace/`、`*.log` 全部 gitignore，仓库里只出现占位符。
-- 生产必须设置 `DEPLOY_HUB_TOKEN` 或 `server.users`，并由 nginx 提供 HTTPS。
+- 生产必须配置账号密码登录（`DEPLOY_HUB_ADMIN_PASSWORD` + `DEPLOY_HUB_DEV_USERS`）或 `server.users`，至少保留一条鉴权通道，并由 nginx 提供 HTTPS；`DEPLOY_HUB_TOKEN` 仍可用于脚本与 CI。
+- 角色最小化：巡检/自动化发 `viewer`，日常发布用 `operator`（开发账户），改配置与管人才给 `admin`。
 - webhook 入口不校验 Bearer，改用各家签名头 + 可选 `allow_ips`；未配 `secret` 时拒绝所有请求，不提供裸奔模式。
 - 角色最小化：巡检/自动化发 `viewer`，日常发布用 `operator`，改配置才给 `admin`。
 - 密钥一律写在服务器侧未跟踪文件；页面与接口回显时通知地址、webhook secret 都打码。
+- 账号口令只存 PBKDF2-HMAC-SHA256 哈希，会话令牌只存 SHA-256，库泄露也拿不到可直接复用的凭据。
 
 ## 文档
 
 | 文档 | 内容 |
 | --- | --- |
 | [配置与接口参考](docs/CONFIG_REFERENCE.md) | 服务字段、`server` 全局项、webhook 接入、队列与并发、API 一览 |
+| [账号登录与用户管理](docs/LOGIN.md) | 账号密码登录、角色权限矩阵、初始化种子、会话与口令策略、常见运维 |
 | [Linux 部署](docs/LINUX_DEPLOY.md) | Ubuntu systemd 自托管 9900、nginx 反代、certbot HTTPS、多服务接入 |
 | [界面评估](docs/ui-review.md) | 交互评分、对标与改进清单 |
 | [界面细化](docs/ui-refine-plan.md) | 设计令牌、状态色与响应式口径 |
@@ -135,3 +138,4 @@ tests/    # 全链路冒烟 + 轮转/队列/回滚/webhook 单测
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+

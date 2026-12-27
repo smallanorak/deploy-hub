@@ -4,6 +4,24 @@
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。当前版本以 `app/__init__.py` 的 `__version__` 为准，
 `/api/meta` 与 `/healthz` 返回的就是它。
 
+## [0.4.0] - 2026-12-27（外部迭代）
+
+### Added
+
+- 账号密码登录：页面主入口从「贴访问令牌」改为账号登录，登录后拿到 12 小时滑动续期的会话令牌，与 env 令牌走同一条 Bearer 管线（前端只存一个值）。分支见 `docs/LOGIN.md`。
+- 用户管理：`admin` 可新增账号（账号 + 初始密码 + 角色）、停用/启用、重置密码（生成一次性随机口令并回显一次）、删除账号；列表带角色、启停状态、最近登录时间。
+- 首次初始化：库中无账号时按 `DEPLOY_HUB_ADMIN_USER`/`DEPLOY_HUB_ADMIN_PASSWORD` 建管理员，`DEPLOY_HUB_DEV_USERS=名字:密码,...` 建开发账户；未配管理员口令则生成临时口令打到启动日志并置「必须改密」。
+- 自助改密：任何登录用户可改自己的密码，改完只保留当前会话，其它设备上的登录立即失效。
+
+### Changed
+
+- 角色口径沿用 `admin` / `operator` / `viewer`：开发账户 = `operator`，能发布、取消、回滚、看日志，不能改服务配置、不能管人；用户管理接口一律 `admin`。
+- `GET /api/meta` 增加 `login_enabled`，`user` 增加 `source`（`token`/`session`）与 `must_change_password`；`GET /api/me` 同步。
+
+### Fixed
+
+- 首次初始化生成临时口令时保证同时含字母和数字，避免生成的口令过不了自家强度校验导致管理员建不出来。
+
 ## [0.3.6] - 2026-12-27（内部迭代）
 
 ### Fixed

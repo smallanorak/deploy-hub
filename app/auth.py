@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
+from . import users as user_store
 from .settings import settings
 
 ROLE_ORDER = {"viewer": 1, "operator": 2, "admin": 3}
@@ -63,6 +64,8 @@ def reset_throttle() -> None:
 class User:
     name: str
     role: str
+    source: str = "token"  # token（env/配置令牌） / session（账号密码登录） / anonymous
+    must_change_password: bool = False
 
 
 def _server() -> dict:
@@ -89,7 +92,8 @@ def users() -> list[dict]:
 
 
 def auth_required() -> bool:
-    return bool(settings.token) or bool(users())
+    # 库里已有账号（账号密码登录通道）时同样要鉴权，不能因为没配 env 令牌就放开
+    return bool(settings.token) or bool(users()) or user_store.login_enabled()
 
 
 def _match(token: str) -> User | None:
@@ -117,6 +121,11 @@ def resolve(request: Request) -> User:
     # 先校验令牌：带上正确令牌一律放行，不受限流影响。
     # 否则一旦被其他错误尝试锁住，正确令牌也会被 429 挡在门外，人再想恢复只能干等。
     user = _match(token) if token else None
+    if not user and token:
+        # 账号密码登录换来的会话令牌：同一位置解析，前端与脚本共用一条 Bearer 管线
+        sess = user_store.resolve_session(token)
+        if sess:
+            user = User(sess["name"], sess["role"], "session", sess["must_change_password"])
     if user:
         with _fail_lock:
             _fails.pop(ip, None)

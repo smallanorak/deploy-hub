@@ -42,6 +42,11 @@ def ping() -> None:
         c.execute("SELECT 1").fetchone()
 
 
+def conn() -> sqlite3.Connection:
+    """给同库的其它表（用户、会话）复用同一套连接参数与 WAL 设置。"""
+    return _conn()
+
+
 def init_db() -> None:
     with _lock, _conn() as c:
         c.executescript(

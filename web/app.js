@@ -54,6 +54,8 @@
     queue: [],             // 队列明细（meta.queue），点顶栏「排队 N」看
     queueSig: "",          // 队列成员签名，成员不变时只刷新等待时间
     user: null,            // { name, role }，匿名时为 null
+    loginEnabled: false,   // 后端库里有没有账号：决定主入口是登录卡片还是令牌框
+    users: [],             // 用户管理弹窗的列表缓存
     active: null,          // { deployId, serviceName, esReader, pollTimer, done }
     detailTab: "steps",
     pendingService: null,
@@ -61,6 +63,7 @@
     releasesService: null, // 版本列表弹窗当前服务名
     busy: false,
     tokenWarned: false,
+    pwdPrompted: false,    // 初始密码提醒只弹一次，避免每 5 秒轮询都提示
     metaError: false,       // 轮询失败只提示一次，恢复后自动复位
     engineSig: null,        // 引擎状态签名：变化时顺带刷新卡片与历史（别人触发的发布）
     historyLimit: 20,      // 历史表分页：首屏 20 条，点「加载更多」每次 +20
@@ -129,6 +132,40 @@
     tokenToggle: $("token-toggle"),
     tokenInput: $("token-input"),
     tokenSave: $("token-save"),
+
+    loginGate: $("login-gate"),
+    loginForm: $("login-form"),
+    loginUser: $("login-user"),
+    loginPass: $("login-pass"),
+    loginErr: $("login-err"),
+    loginSubmit: $("login-submit"),
+    loginVersion: $("login-version"),
+    loginTokenLink: $("login-token-link"),
+
+    userMenu: $("user-menu"),
+    userDrop: $("user-drop"),
+    userAdmin: $("user-admin"),
+    userPwd: $("user-pwd"),
+    userLogout: $("user-logout"),
+
+    usersModal: $("users-modal"),
+    usersBody: $("users-body"),
+    usersAddForm: $("users-add-form"),
+    usersAddErr: $("users-add-err"),
+    newUsername: $("new-username"),
+    newDisplay: $("new-display"),
+    newPassword: $("new-password"),
+    newRole: $("new-role"),
+    newUserSubmit: $("new-user-submit"),
+    usersClose: $("users-close"),
+
+    pwdModal: $("pwd-modal"),
+    pwdOld: $("pwd-old"),
+    pwdNew: $("pwd-new"),
+    pwdConfirm: $("pwd-confirm"),
+    pwdErr: $("pwd-err"),
+    pwdSave: $("pwd-save"),
+    pwdCancel: $("pwd-cancel"),
 
     servicesGrid: $("services-grid"),
     serviceQ: $("service-q"),
@@ -363,7 +400,16 @@
       clearTimeout(timer);
     }
     if (resp.status === 401) {
-      // 令牌缺失或错误时自动露出输入框，避免用户无处输入
+      if (state.loginEnabled) {
+        // 账号密码通道：会话过期或被停用，直接把登录闸门亮出来
+        var hadSession = !!getToken() || !!state.user;
+        setToken("");
+        state.user = null;
+        // 打开页面就没登录时不该说"登录已失效"，那是误导
+        showLogin(hadSession ? "登录已失效，请重新登录" : "");
+        throw new Error(hadSession ? "登录已失效，请重新登录" : "请先登录");
+      }
+      // 纯令牌模式：自动露出输入框，避免用户无处输入
       els.tokenBox.hidden = false;
       els.tokenFields.hidden = false;
       throw new Error("鉴权失败：请在上方输入访问令牌");
@@ -379,6 +425,262 @@
       throw err;
     }
     return data;
+  }
+
+  // ---------- 登录与账号 ----------
+  function showLogin(msg) {
+    if (!els.loginGate) return;
+    els.loginGate.hidden = false;
+    document.body.classList.add("login-open");
+    if (msg) {
+      els.loginErr.textContent = msg;
+      els.loginErr.hidden = false;
+    }
+    if (!els.loginUser.value) els.loginUser.focus();
+    else els.loginPass.focus();
+  }
+
+  function hideLogin() {
+    if (!els.loginGate) return;
+    els.loginGate.hidden = true;
+    els.loginErr.hidden = true;
+    document.body.classList.remove("login-open");
+  }
+
+  function loginError(msg) {
+    els.loginErr.textContent = msg || "登录失败";
+    els.loginErr.hidden = false;
+  }
+
+  async function doLogin() {
+    var name = (els.loginUser.value || "").trim();
+    var pass = els.loginPass.value || "";
+    if (!name || !pass) { loginError("请填写账号和密码"); return; }
+    els.loginErr.hidden = true;
+    els.loginSubmit.disabled = true;
+    els.loginSubmit.textContent = "登录中…";
+    try {
+      // 登录本身不走 apiFetch：401 在这里是"账号或密码不对"，不能触发"登录已失效"分支
+      var resp = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: name, password: pass })
+      });
+      var text = await resp.text();
+      var data = null;
+      if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
+      if (!resp.ok) {
+        throw new Error((data && data.detail) ? data.detail : ("登录失败（HTTP " + resp.status + "）"));
+      }
+      setToken(data.token || "");
+      els.loginPass.value = "";
+      hideLogin();
+      await loadMeta();
+      loadServices();
+      loadHistory(true);
+      loadSummary();
+      toast("已登录：" + ((data.user && data.user.name) || name), "ok");
+    } catch (e) {
+      loginError(e.message || "登录失败");
+      els.loginPass.value = "";
+      els.loginPass.focus();
+    } finally {
+      els.loginSubmit.disabled = false;
+      els.loginSubmit.textContent = "登录";
+    }
+  }
+
+  async function doLogout() {
+    els.userDrop.hidden = true;
+    try {
+      await apiFetch("POST", "/api/auth/logout");
+    } catch (e) {
+      // 令牌已失效时接口会 401，这里不挡退出
+    }
+    setToken("");
+    state.user = null;
+    els.userMenu.hidden = true;
+    showLogin();
+    toast("已退出登录", "ok");
+  }
+
+  function openPwdModal() {
+    els.pwdOld.value = "";
+    els.pwdNew.value = "";
+    els.pwdConfirm.value = "";
+    els.pwdErr.hidden = true;
+    els.pwdModal.hidden = false;
+    els.pwdOld.focus();
+  }
+
+  function pwdError(msg) {
+    els.pwdErr.textContent = msg;
+    els.pwdErr.hidden = false;
+  }
+
+  async function savePwd() {
+    var oldP = els.pwdOld.value || "";
+    var np = els.pwdNew.value || "";
+    var cf = els.pwdConfirm.value || "";
+    if (!oldP || !np) { pwdError("原密码和新密码都要填"); return; }
+    if (np !== cf) { pwdError("两次输入的新密码不一致"); return; }
+    if (np.length < 8) { pwdError("新密码至少 8 位"); return; }
+    if (!/[A-Za-z]/.test(np) || !/\d/.test(np)) { pwdError("新密码需同时包含字母和数字"); return; }
+    els.pwdSave.disabled = true;
+    try {
+      await apiFetch("POST", "/api/auth/password", { old_password: oldP, new_password: np });
+      els.pwdModal.hidden = true;
+      els.pwdErr.textContent = "";
+      els.pwdErr.hidden = true;
+      toast("密码已修改，其它设备上的登录已失效", "ok");
+    } catch (e) {
+      pwdError(e.message || "修改失败");
+    } finally {
+      els.pwdSave.disabled = false;
+    }
+  }
+
+  async function openUsers() {
+    els.userDrop.hidden = true;
+    els.usersAddErr.hidden = true;
+    els.usersModal.hidden = false;
+    await loadUsers();
+  }
+
+  async function loadUsers() {
+    try {
+      var data = await apiFetch("GET", "/api/users");
+      state.users = (data && data.users) || [];
+      renderUsers();
+    } catch (e) {
+      els.usersBody.innerHTML = '<tr><td colspan="5" class="muted">加载失败：' +
+        esc(e.message || "") + "</td></tr>";
+    }
+  }
+
+  function renderUsers() {
+    var me = state.user ? state.user.name : "";
+    if (!state.users.length) {
+      els.usersBody.innerHTML = '<tr><td colspan="5" class="muted">还没有账号</td></tr>';
+      return;
+    }
+    els.usersBody.innerHTML = state.users.map(function (u) {
+      var self = u.username === me;
+      var status = u.enabled
+        ? '<span class="badge st-success">启用</span>'
+        : '<span class="badge st-failed">停用</span>';
+      var must = u.must_change_password ? ' <span class="muted">初始密码</span>' : "";
+      var acts;
+      if (self) {
+        acts = '<span class="muted">当前账号</span>';
+      } else {
+        acts = '<button type="button" class="btn btn-ghost btn-small" data-act="toggle" data-id="' +
+          u.id + '" data-enabled="' + (u.enabled ? 1 : 0) + '" data-name="' + esc(u.username) + '">' +
+          (u.enabled ? "停用" : "启用") +
+          '</button> <button type="button" class="btn btn-ghost btn-small" data-act="reset" data-id="' +
+          u.id + '" data-name="' + esc(u.username) + '">重置密码</button>' +
+          ' <button type="button" class="btn btn-ghost btn-small" data-act="del" data-id="' +
+          u.id + '" data-name="' + esc(u.username) + '">删除</button>';
+      }
+      return "<tr><td>" + esc(u.username) +
+        (u.display_name ? ' <span class="muted">' + esc(u.display_name) + "</span>" : "") +
+        "</td><td>" + (u.role === "admin" ? "管理员" : "开发账户") + "</td><td>" + status + must +
+        "</td><td>" + (u.last_login_at ? fmtRelative(u.last_login_at) : "—") +
+        '</td><td class="users-acts">' + acts + "</td></tr>";
+    }).join("");
+  }
+
+  function randomPassword() {
+    var chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    var out = "";
+    for (var i = 0; i < 12; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+    return out;
+  }
+
+  async function handleUserAction(act, id, name, enabled) {
+    if (act === "toggle") {
+      var off = !!enabled;
+      var ok = await confirmDialog({
+        title: off ? "停用账号" : "启用账号",
+        message: off
+          ? "停用后 " + name + " 立即失去访问权限，已登录的会话也会失效。"
+          : "重新启用 " + name + "，对方即可正常登录。",
+        okText: off ? "确认停用" : "确认启用",
+        danger: off
+      });
+      if (!ok) return;
+      try {
+        await apiFetch("PATCH", "/api/users/" + id, { enabled: !off });
+        toast(off ? "已停用 " + name : "已启用 " + name, "ok");
+        await loadUsers();
+      } catch (e) {
+        toast(e.message || "操作失败", "error");
+      }
+      return;
+    }
+    if (act === "reset") {
+      var okReset = await confirmDialog({
+        title: "重置密码",
+        message: "给 " + name + " 生成一个新的随机密码，旧密码与其已登录会话立即失效。",
+        okText: "生成并重置"
+      });
+      if (!okReset) return;
+      var pwd = randomPassword();
+      try {
+        await apiFetch("PATCH", "/api/users/" + id, { password: pwd });
+        els.usersAddErr.textContent = name + " 的新密码：" + pwd + "（只显示这一次，请立即转告）";
+        els.usersAddErr.hidden = false;
+        toast("已重置 " + name + " 的密码", "ok");
+        await loadUsers();
+      } catch (e) {
+        toast(e.message || "重置失败", "error");
+      }
+      return;
+    }
+    if (act === "del") {
+      var okDel = await confirmDialog({
+        title: "删除账号",
+        message: "删除后 " + name + " 无法再登录，账号不可恢复。",
+        okText: "确认删除"
+      });
+      if (!okDel) return;
+      try {
+        await apiFetch("DELETE", "/api/users/" + id);
+        toast("已删除 " + name, "ok");
+        await loadUsers();
+      } catch (e) {
+        toast(e.message || "删除失败", "error");
+      }
+    }
+  }
+
+  async function createUser() {
+    var username = (els.newUsername.value || "").trim();
+    var password = els.newPassword.value || "";
+    var role = els.newRole.value;
+    var display = (els.newDisplay.value || "").trim();
+    els.usersAddErr.hidden = true;
+    if (!username || !password) {
+      els.usersAddErr.textContent = "账号和初始密码都要填";
+      els.usersAddErr.hidden = false;
+      return;
+    }
+    els.newUserSubmit.disabled = true;
+    try {
+      await apiFetch("POST", "/api/users", {
+        username: username, password: password, role: role, display_name: display
+      });
+      els.newUsername.value = "";
+      els.newPassword.value = "";
+      els.newDisplay.value = "";
+      toast("已创建账号 " + username, "ok");
+      await loadUsers();
+    } catch (e) {
+      els.usersAddErr.textContent = e.message || "创建失败";
+      els.usersAddErr.hidden = false;
+    } finally {
+      els.newUserSubmit.disabled = false;
+    }
   }
 
   // ---------- 顶部元信息 ----------
@@ -428,21 +730,33 @@
           });
         }
       }
+      state.loginEnabled = !!meta.login_enabled;
+      if (els.loginVersion) els.loginVersion.textContent = "v" + (meta.version || "");
       state.user = meta.user || null;
       if (state.user) {
-        els.userChip.hidden = false;
+        els.userMenu.hidden = false;
         els.userChip.textContent = state.user.name + " · " + state.user.role;
         els.userChip.className = "user-chip role-" + state.user.role;
         els.userChip.title = "当前身份：" + state.user.name + "（" + state.user.role + "）";
+        els.userAdmin.hidden = !canDo("admin");
+        hideLogin();
+        if (state.user.must_change_password && !state.pwdPrompted) {
+          state.pwdPrompted = true;
+          toast("当前账号还在用初始密码，请先改密码", "error");
+          openPwdModal();
+        }
       } else {
-        els.userChip.hidden = true;
+        els.userMenu.hidden = true;
+        els.userDrop.hidden = true;
+        if (state.loginEnabled) showLogin();
       }
       els.auditOpen.hidden = !canDo("admin");
       els.notifyOpen.hidden = !canDo("admin");
       // 新增/改服务是 admin 操作，其余角色点了也只会 403，直接不给入口
       els.addService.hidden = !canDo("admin");
-      els.tokenBox.hidden = !meta.auth_enabled;
-      if (meta.auth_enabled) {
+      // 有账号通道时令牌框收起来，只在「改用访问令牌」时才出现
+      els.tokenBox.hidden = !meta.auth_enabled || state.loginEnabled;
+      if (meta.auth_enabled && !state.loginEnabled) {
         var saved = getToken();
         // 已存令牌时收起输入框，只留一个「令牌」按钮，避免顶栏常驻一个密码框
         els.tokenFields.hidden = !!saved;
@@ -2299,6 +2613,64 @@ function findService(name) {
     els.tokenToggle.addEventListener("click", function () {
       els.tokenFields.hidden = !els.tokenFields.hidden;
       if (!els.tokenFields.hidden) els.tokenInput.focus();
+    });
+
+    // ---------- 登录与账号 ----------
+    els.loginForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      doLogin();
+    });
+    els.loginTokenLink.addEventListener("click", function () {
+      // 脚本/CI 场景：收起登录卡片，露出令牌框，行为与改造前一致
+      hideLogin();
+      els.tokenBox.hidden = false;
+      els.tokenFields.hidden = false;
+      els.tokenInput.focus();
+    });
+    els.userChip.addEventListener("click", function () {
+      var open = els.userDrop.hidden;
+      els.userDrop.hidden = !open;
+      els.userChip.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    document.addEventListener("click", function (e) {
+      if (!els.userDrop || els.userDrop.hidden) return;
+      if (els.userMenu.contains(e.target)) return;
+      els.userDrop.hidden = true;
+      els.userChip.setAttribute("aria-expanded", "false");
+    });
+    els.userLogout.addEventListener("click", doLogout);
+    els.userPwd.addEventListener("click", function () {
+      els.userDrop.hidden = true;
+      openPwdModal();
+    });
+    els.userAdmin.addEventListener("click", openUsers);
+    els.usersClose.addEventListener("click", function () { els.usersModal.hidden = true; });
+    els.usersModal.addEventListener("click", function (e) {
+      if (e.target === els.usersModal) els.usersModal.hidden = true;
+    });
+    els.usersAddForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      createUser();
+    });
+    els.usersBody.addEventListener("click", function (e) {
+      var btn = e.target.closest ? e.target.closest("button[data-act]") : null;
+      if (!btn) return;
+      handleUserAction(btn.getAttribute("data-act"), Number(btn.getAttribute("data-id")),
+        btn.getAttribute("data-name") || "该账号",
+        btn.getAttribute("data-enabled") === "1");
+    });
+    els.pwdSave.addEventListener("click", savePwd);
+    els.pwdCancel.addEventListener("click", function () { els.pwdModal.hidden = true; });
+    els.pwdModal.addEventListener("click", function (e) {
+      if (e.target === els.pwdModal) els.pwdModal.hidden = true;
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !els.pwdModal.hidden) els.pwdModal.hidden = true;
+      else if (e.key === "Escape" && !els.usersModal.hidden) els.usersModal.hidden = true;
+      else if (e.key === "Escape" && !els.userDrop.hidden) {
+        els.userDrop.hidden = true;
+        els.userChip.setAttribute("aria-expanded", "false");
+      }
     });
 
     els.reasonCancel.addEventListener("click", closeReasonModal);

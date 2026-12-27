@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, db, events, guard, health, notify, preview, service_store, webhook
+from . import auth, db, events, guard, health, notify, preview, service_store, users, webhook
 from . import __version__
 from .auth import User, client_ip, require, resolve
 from .executor import terminate_all
@@ -35,6 +35,14 @@ async def lifespan(_: FastAPI):
         # 起两个实例会抢同一个 SQLite 与 workspace，宁可起不来也别互相踩
         raise RuntimeError(why)
     db.init_db()
+    users.init_db()
+    # 库里一个账号都没有时按环境变量种子建号，之后一律以库为准
+    try:
+        seeded = users.seed_from_env()
+        if seeded:
+            print(f"[deploy-hub] 首次初始化账号：{', '.join(seeded)}", flush=True)
+    except Exception as exc:  # 账号种子失败不能挡住启动，管理员可在界面里建
+        print(f"[deploy-hub] 账号初始化失败：{exc}", flush=True)
     # 上一进程可能被 kill 在发布途中：先把僵尸任务收尾，界面不留在"进行中"
     try:
         stale = db.recover_interrupted()
@@ -210,7 +218,8 @@ def meta(request: Request):
     try:
         u = resolve(request)
         if u.name != "anonymous":
-            user = {"name": u.name, "role": u.role}
+            user = {"name": u.name, "role": u.role, "source": u.source,
+                    "must_change_password": u.must_change_password}
     except HTTPException:
         user = None
     return {
@@ -225,8 +234,10 @@ def meta(request: Request):
         # 队列明细（最多 20 条）：前端"排队中 N"面板据此展示谁在前面、等了多久
         "queue": runner.snapshot()[:20],
         "services_count": len(settings.services),
-        # 只要配了 users 或 DEPLOY_HUB_TOKEN 任一，前端就需要露出令牌输入
+        # 只要配了 users、DEPLOY_HUB_TOKEN 或库里已有账号，前端就需要登录
         "auth_enabled": auth.auth_required(),
+        # 库里有没有可登录的账号：前端据此决定主入口是登录卡片还是令牌框
+        "login_enabled": users.login_enabled(),
         "user": user,
         "disk_free_gb": guard.disk_free_gb(settings.data_dir),
         "warnings": _runtime_warnings(),
@@ -266,9 +277,135 @@ def healthz():
     return JSONResponse(body, status_code=200 if db_ok else 503)
 
 
+def _bearer(request: Request) -> str:
+    """取本次请求携带的 Bearer 值：登出、改密要按"当前这一个会话"处理。"""
+    header = request.headers.get("authorization", "")
+    return header[7:].strip() if header.lower().startswith("bearer ") else ""
+
+
 @app.get("/api/me")
 def me(user: User = Depends(VIEWER)):
-    return {"name": user.name, "role": user.role}
+    return {
+        "name": user.name,
+        "role": user.role,
+        "source": user.source,
+        "must_change_password": user.must_change_password,
+        "auth_enabled": auth.auth_required(),
+    }
+
+
+# ---------------- 账号与用户管理 ----------------
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordBody(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class UserCreateBody(BaseModel):
+    username: str
+    password: str
+    role: str = users.DEFAULT_ROLE
+    display_name: str = ""
+
+
+class UserPatchBody(BaseModel):
+    role: str | None = None
+    enabled: bool | None = None
+    display_name: str | None = None
+    password: str | None = None
+
+
+@app.post("/api/auth/login")
+def auth_login(body: LoginBody, request: Request):
+    """账号密码换会话令牌：前端拿到后与令牌同样走 Authorization 头。"""
+    ip = client_ip(request)
+    ua = request.headers.get("user-agent", "")
+    try:
+        out = users.login(body.username, body.password, ip, ua)
+    except users.UserError as exc:
+        db.add_audit(f"login({(body.username or '').strip()})", "auth.login_failed",
+                     (body.username or "").strip(), exc.message, ip)
+        raise HTTPException(exc.status, exc.message)
+    db.add_audit(out["user"]["name"], "auth.login", out["user"]["name"],
+                 f"角色 {out['user']['role']}", ip)
+    return out
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, user: User = Depends(VIEWER)):
+    users.logout(_bearer(request))
+    db.add_audit(user.name, "auth.logout", user.name, "", client_ip(request))
+    return {"ok": True}
+
+
+@app.post("/api/auth/password")
+def auth_change_password(body: ChangePasswordBody, request: Request,
+                         user: User = Depends(VIEWER)):
+    """"自己改密：必须验原密码；env/配置令牌不是账号，改不了。"""
+    row = users.find_by_username(user.name)
+    if not row:
+        raise HTTPException(400, "当前身份是 API 令牌，不是可改密的账号")
+    try:
+        users.change_own_password(row["id"], body.old_password, body.new_password, _bearer(request))
+    except users.UserError as exc:
+        raise HTTPException(exc.status, exc.message)
+    db.add_audit(user.name, "auth.password", user.name, "修改本人密码", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/users")
+def api_list_users(_: User = Depends(ADMIN)):
+    return {"users": users.list_users(), "roles": list(users.ROLES)}
+
+
+@app.post("/api/users", status_code=201)
+def api_create_user(body: UserCreateBody, request: Request, user: User = Depends(ADMIN)):
+    try:
+        created = users.create_user(body.username, body.password, body.role, body.display_name)
+    except users.UserError as exc:
+        raise HTTPException(exc.status, exc.message)
+    db.add_audit(user.name, "user.create", created["username"],
+                 f"角色 {created['role']}", client_ip(request))
+    return created
+
+
+@app.patch("/api/users/{uid}")
+def api_patch_user(uid: int, body: UserPatchBody, request: Request,
+                   user: User = Depends(ADMIN)):
+    actor = users.find_by_username(user.name)
+    try:
+        updated = users.patch_user(
+            uid, actor_id=actor["id"] if actor else None,
+            role=body.role, enabled=body.enabled,
+            display_name=body.display_name, password=body.password)
+    except users.UserError as exc:
+        raise HTTPException(exc.status, exc.message)
+    actions = [name for name, value in (
+        ("角色", body.role), ("启用状态", body.enabled),
+        ("显示名", body.display_name), ("重置密码", body.password)) if value is not None]
+    db.add_audit(user.name, "user.update", updated["username"],
+                 "、".join(actions) or "无变更", client_ip(request))
+    return updated
+
+
+@app.delete("/api/users/{uid}")
+def api_delete_user(uid: int, request: Request, user: User = Depends(ADMIN)):
+    target = users.get_user(uid)
+    if not target:
+        raise HTTPException(404, "用户不存在")
+    actor = users.find_by_username(user.name)
+    try:
+        users.delete_user(uid, actor_id=actor["id"] if actor else None)
+    except users.UserError as exc:
+        raise HTTPException(exc.status, exc.message)
+    db.add_audit(user.name, "user.delete", target["username"],
+                 f"角色 {target['role']}", client_ip(request))
+    return {"ok": True}
 
 
 # ---------------- 服务 ----------------
