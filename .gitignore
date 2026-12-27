@@ -19,3 +19,8 @@ venv/
 
 # 本地临时文件（冒烟脚本输出、pid）
 .tmp-*
+
+# 本地部署档案：含真实服务器地址、账号口令、密钥路径等，按约定只在本地保存
+# 一律以 *.local.md 命名，命中下面这条规则即不入库、不上传 GitHub / Gitee
+*.local.md
+docs/LOCAL_DEPLOY.local.md
