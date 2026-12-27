@@ -26,13 +26,22 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 9900  # 手工冒烟
 - 页面与接口回显时，通知地址、webhook secret 一律打码。
 - 演示账号口令属于可公开的样例值时，可以写进公开文档；一旦与生产环境同源，就必须按真实凭据处理。
 
-## 四、文档分层：本地部署档案不入库
+## 四、文档分层：本地部署档案不入库（强约束，不可协商）
 
-- 记录真实服务器、目录、账号口令、密钥路径、线上服务清单的部署档案，统一放本地文件 `docs/LOCAL_DEPLOY.local.md`。
-- 约定：**本地部署档案不上传 GitHub / Gitee**。`.gitignore` 用 `*.local.md` 与 `docs/LOCAL_DEPLOY.local.md` 两条规则拦住它，`git status` 里不应出现任何 `*.local.md`。
-- 新增同类本地文档一律沿用 `*.local.md` 后缀，不要起 `LOCAL_DEPLOY.md` 这类会被跟踪的名字。
-- 需要对外说明部署方式时，改公开版 `docs/LINUX_DEPLOY.md`（脱敏），并在 README 的文档表里登记；本地档案不进 README。
-- 提交前自查：`git ls-files | grep '\.local\.md'` 必须为空。
+**规则**：记录真实服务器、目录、账号口令、密钥路径、端口占用、线上服务清单的部署档案，一律只放本地 `docs/LOCAL_DEPLOY.local.md`，**不上传 GitHub / Gitee，也不提交到任何分支**。
+
+三重防线，缺一不可：
+
+1. `.gitignore`：`*.local.md` 与 `docs/LOCAL_DEPLOY.local.md` 两条规则，未被跟踪的文件不会误入暂存区。
+2. `.githooks/pre-commit`：提交前扫描暂存区，命中 `*.local.md`、`*LOCAL_DEPLOY*.md`、`.env`、`config/*.local.yaml` 直接 `exit 1` 拦下，`git add -f` 也过不去。克隆后执行一次 `git config core.hooksPath .githooks` 启用。
+3. 提交前自查：`git ls-files | grep '\.local\.md'` 必须为空；`git check-ignore -v docs/LOCAL_DEPLOY.local.md` 必须命中 `.gitignore`。
+
+细则：
+
+- 新增同类本地文档一律沿用 `*.local.md` 后缀，不要起 `LOCAL_DEPLOY.md`、`DEPLOY_NOTES.md` 这类会被跟踪的名字。
+- 需要对外说明部署方式时改公开版 `docs/LINUX_DEPLOY.md`（全占位符），并在 README 文档表登记；本地档案不进 README、不进 CHANGELOG、不进提交信息。
+- 服务器上的真实值（令牌、数据库口令、账号）只写在服务器侧 600 权限的 env 文件里，本档案只记位置与取法，令牌本体不抄进文档。
+- 除非用户当下明确要求“把这份发出去”，否则任何情况下都不要 `git add -f` 本地档案、也不要用 `--no-verify` 绕过上面的钩子。
 
 ## 五、发布
 

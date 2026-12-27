@@ -1,0 +1,42 @@
+#!/bin/sh
+# 提交前拦截：本地部署档案（*.local.md）含真实服务器地址与凭据，禁止入库。
+# 启用方式（克隆后执行一次）：git config core.hooksPath .githooks
+# 绕过需显式 git commit --no-verify，属明知故犯。
+# 只用 sh 内建，不依赖 grep 等外部命令，Windows / Linux 都能跑。
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+blocked=""
+leak=""
+old_ifs=$IFS
+IFS='
+'
+for f in $staged; do
+  case "$f" in
+    *.local.md|*LOCAL_DEPLOY*.md) blocked="$blocked  - $f
+" ;;
+    .env|*/.env|*config/*.local.yaml|*config/*.bak-online-*) leak="$leak  - $f
+" ;;
+  esac
+done
+IFS=$old_ifs
+
+if [ -n "$blocked" ]; then
+  echo "提交被拦下：以下文件是本地部署档案，禁止入库（不上传 GitHub / Gitee）：" >&2
+  printf '%s' "$blocked" >&2
+  echo "" >&2
+  echo "处理办法：" >&2
+  echo "  1. git restore --staged <文件>  撤出暂存区" >&2
+  echo "  2. 确认 .gitignore 里有 *.local.md 规则" >&2
+  echo "  3. 真实信息只放本地，公开文档写占位符（见 AGENTS.md 第四节）" >&2
+  exit 1
+fi
+
+if [ -n "$leak" ]; then
+  echo "提交被拦下：以下文件含真实配置或凭据，禁止入库：" >&2
+  printf '%s' "$leak" >&2
+  exit 1
+fi
+
+exit 0
