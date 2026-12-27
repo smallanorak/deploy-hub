@@ -2702,6 +2702,16 @@ function findService(name) {
   }
 
   // ---------- 审计 ----------
+  var AUDIT_ROLE_LABELS = { admin: "管理员", operator: "开发账户", viewer: "只读" };
+
+  // 历史审计文案里角色写的是原值（admin / operator），渲染时统一换成中文，避免同一页两种叫法。
+  function auditDetailText(text) {
+    if (!text) return "";
+    return String(text).replace(/角色\s*(admin|operator|viewer)/g, function (_, code) {
+      return "角色 " + (AUDIT_ROLE_LABELS[code] || code);
+    });
+  }
+
   async function openAudit() {
     els.auditDrawer.hidden = false;
     els.auditList.innerHTML = '<p class="empty-hint">加载中…</p>';
@@ -2722,7 +2732,7 @@ function findService(name) {
             '<span class="chip">' + esc(a.action || "") + "</span>" +
           "</div>" +
           '<div class="audit-detail">' + esc(a.target || "—") +
-            (a.detail ? ' <span class="muted">· ' + esc(a.detail) + "</span>" : "") + "</div>" +
+            (a.detail ? ' <span class="muted">· ' + esc(auditDetailText(a.detail)) + "</span>" : "") + "</div>" +
           (a.ip ? '<div class="audit-ip">' + esc(a.ip) + "</div>" : "");
         els.auditList.appendChild(div);
       });
