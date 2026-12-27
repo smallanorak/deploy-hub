@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>deploy-hub · 发布流水线节点化配置（交互原型）</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --ink: #1b2330; --muted: #6b7688; --line: #e3e7ee;
+    --blue: #2563eb; --blue-soft: #eef3ff; --red: #dc2626; --red-soft: #fdeeee;
+    --green: #12855b; --green-soft: #e9f7f0; --amber: #a16207; --amber-soft: #fdf5e3;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .page { max-width: 1180px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+  .steps { display: flex; gap: 8px; margin-bottom: 14px; }
+  .step { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;
+    background: #fff; border: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  .step.on { background: var(--blue-soft); border-color: #c7d8fd; color: #1d4ed8; font-weight: 600; }
+  .step i { width: 20px; height: 20px; border-radius: 50%; background: #eef1f6; color: var(--muted);
+    font-style: normal; font-size: 12px; display: grid; place-items: center; }
+  .step.on i { background: var(--blue); color: #fff; }
+  .basic { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 16px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .field input, .field select, .field textarea { width: 100%; height: 34px; padding: 0 10px;
+    border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; }
+  .field textarea { height: auto; padding: 8px 10px; }
+  .types { display: flex; gap: 10px; grid-column: 1 / -1; }
+  .type { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  .type b { display: block; font-size: 13px; }
+  .type span { color: var(--muted); font-size: 12px; }
+  .type.on { border-color: var(--blue); background: var(--blue-soft); }
+  .editor { display: grid; grid-template-columns: 205px minmax(0, 1fr) 330px; gap: 0; }
+  .col { min-width: 0; }
+  .lib { border-right: 1px solid var(--line); padding: 12px; background: #fbfcfe; }
+  .lib h3, .seq h3, .out h3 { font-size: 12px; color: var(--muted); text-transform: uppercase;
+    letter-spacing: .04em; margin: 0 0 8px; }
+  .lib-group { margin-bottom: 10px; }
+  .lib-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px;
+    font-size: 13px; cursor: pointer; border: 1px dashed transparent; }
+  .lib-item:hover { background: #eef3ff; border-color: #c7d8fd; }
+  .lib-item.used { color: #b6bdc9; cursor: not-allowed; background: transparent; border-color: transparent; }
+  .lib-item span { white-space: nowrap; }
+  .lib-item small { color: var(--muted); font-size: 11px; }
+  .seq { padding: 12px; }
+  .banner { display: flex; align-items: center; gap: 10px; background: var(--amber-soft);
+    border: 1px solid #f3e2b6; color: var(--amber); border-radius: 8px; padding: 8px 10px;
+    font-size: 12px; margin-bottom: 10px; }
+  .banner button { margin-left: auto; }
+  .node { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: #fff; }
+  .node.err { border-color: #f2b4b4; background: #fffafa; }
+  .node-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+  .node-no { width: 20px; height: 20px; border-radius: 50%; background: #eef1f6; color: #485568;
+    font-size: 11px; display: grid; place-items: center; flex: none; }
+  .node-name { font-weight: 600; font-size: 13px; }
+  .node-sum { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; flex: 1; min-width: 0; }
+  .node-ops { display: flex; gap: 2px; flex: none; }
+  .icon-btn { width: 26px; height: 26px; border: 1px solid var(--line); background: #fff;
+    border-radius: 6px; cursor: pointer; color: #5b6677; font-size: 12px; }
+  .icon-btn:hover { border-color: #c7d8fd; color: var(--blue); }
+  .node-params { border-top: 1px dashed var(--line); padding: 10px; display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .node-params .wide { grid-column: 1 / -1; }
+  .out { border-left: 1px solid var(--line); padding: 12px; background: #fbfcfe;
+    display: flex; flex-direction: column; gap: 10px; }
+  pre.yaml { margin: 0; background: #0f172a; color: #d7e3f4; border-radius: 8px; padding: 10px;
+    font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; overflow: auto; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
+  .checks { font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+  .check { display: flex; gap: 6px; }
+  .check.ok { color: var(--green); }
+  .check.bad { color: var(--red); }
+  .foot { display: flex; align-items: center; gap: 10px; padding: 12px 16px;
+    border-top: 1px solid var(--line); }
+  .foot .hint { color: var(--muted); font-size: 12px; }
+  .foot .grow { flex: 1; }
+  button.primary { height: 34px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--blue);
+    background: var(--blue); color: #fff; font: inherit; cursor: pointer; }
+  button.primary:disabled { opacity: .45; cursor: not-allowed; }
+  button.ghost { height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--line);
+    background: #fff; color: #3d4859; font: inherit; font-size: 13px; cursor: pointer; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 16px; line-height: 1.7; }
+  @media (max-width: 900px) {
+    .editor { grid-template-columns: 1fr; }
+    .lib { border-right: 0; border-bottom: 1px solid var(--line); }
+    .lib-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .lib-item { border: 1px solid var(--line); background: #fff; }
+    .out { border-left: 0; border-top: 1px solid var(--line); }
+    .basic { grid-template-columns: 1fr; }
+    .types { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>发布流水线节点化配置</h1>
+  <div class="sub">交互原型 · 不讲 YAML，摆节点即可；右侧是系统随之生成的配置与校验</div>
+
+  <div class="steps">
+    <div class="step on" data-step="1"><i>1</i>基本信息</div>
+    <div class="step on" data-step="2"><i>2</i>发布流水线</div>
+  </div>
+
+  <div class="panel">
+    <div class="basic">
+      <div class="field"><label>服务名 *</label><input id="svcName" value="lite-erp" /></div>
+      <div class="field"><label>分组</label><input value="业务系统" /></div>
+      <div class="field"><label>端口</label><input id="svcPort" value="8080" /></div>
+      <div class="types">
+        <div class="type on" data-type="jar"><b>jar 服务</b><span>Spring Boot 等常驻进程，systemd / nohup 托管</span></div>
+        <div class="type" data-type="static"><b>静态站</b><span>Vite 构建产物，落 nginx 站点目录</span></div>
+        <div class="type" data-type="docker"><b>容器</b><span>compose 服务，拉代码后重建</span></div>
+      </div>
+    </div>
+
+    <div class="editor">
+      <div class="col lib">
+        <h3>节点库</h3>
+        <div id="lib"></div>
+      </div>
+      <div class="col seq">
+        <h3>发布流水线（顺序即执行顺序）</h3>
+        <div class="banner" id="banner">
+          <span>默认流水线：按部署形态自动生成，改动节点即成为自定义流程</span>
+        </div>
+        <div id="seq"></div>
+      </div>
+      <div class="col out">
+        <h3>生成的配置</h3>
+        <pre class="yaml" id="yaml"></pre>
+        <h3>校验</h3>
+        <div class="checks" id="checks"></div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span class="hint" id="footHint"></span>
+      <span class="grow"></span>
+      <button class="ghost">取消</button>
+      <button class="primary" id="save">保存并生效</button>
+    </div>
+  </div>
+
+  <div class="note">
+    原型说明：左侧点节点即插入到合法位置（系统算好插在哪，不会出现非法序列）；卡片可展开改参数、下移/删除；
+    右侧 YAML 与校验实时随节点变化。真实实现里这些节点落到 <code>services.local.yaml</code> 的 <code>stages</code>，
+    由 <code>app/pipeline.py</code> 校验、<code>app/runner.py</code> 按序分派到现有原子动作。
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // 节点目录：zone 决定它能插在哪一段
+  var CATALOG = {
+    "source.checkout": { cat: "源码", label: "拉取代码", zone: "first", params: [], sum: function () { return "main"; } },
+    "build.maven": { cat: "构建", label: "Maven 构建", zone: "build",
+      params: [
+        { key: "goals", label: "构建目标", def: "clean package -DskipTests", wide: true },
+        { key: "jdk", label: "JDK", def: "21", enum: ["8", "11", "17", "21"] }
+      ], sum: function (p) { return p.goals || "clean package -DskipTests"; } },
+    "build.npm": { cat: "构建", label: "前端构建", zone: "build",
+      params: [
+        { key: "pm", label: "包管理器", def: "npm", enum: ["npm", "pnpm", "yarn"] },
+        { key: "run", label: "构建脚本", def: "build" },
+        { key: "out_dir", label: "产物目录", def: "dist", wide: true }
+      ], sum: function (p) { return (p.pm || "npm") + " run " + (p.run || "build"); } },
+    "build.command": { cat: "构建", label: "自定义命令", zone: "build", repeat: true,
+      params: [
+        { key: "command", label: "命令", def: "gradle bootJar", wide: true },
+        { key: "timeout_sec", label: "超时（秒）", def: "1800" }
+      ], sum: function (p) { return p.command || ""; } },
+    "build.skip": { cat: "构建", label: "跳过构建", zone: "build", params: [],
+      sum: function () { return "产物已在仓库内"; } },
+    "deploy.jar": { cat: "部署", label: "部署 jar", zone: "deploy", deployOf: "jar",
+      params: [
+        { key: "runtime", label: "托管方式", def: "systemd", enum: ["systemd", "nohup", "none"] },
+        { key: "service_name", label: "unit / 进程名", def: "lite-erp" },
+        { key: "artifact", label: "产物路径", def: "target/lite-erp.jar", wide: true },
+        { key: "start_timeout", label: "启动超时（秒）", def: "60" }
+      ], sum: function (p) { return (p.runtime || "systemd") + " · " + (p.artifact || "未填产物"); } },
+    "deploy.static": { cat: "部署", label: "发布静态站", zone: "deploy", deployOf: "static",
+      params: [
+        { key: "source_dir", label: "产物目录", def: "dist" },
+        { key: "web_root", label: "站点根目录", def: "/var/www/liteerp-web" },
+        { key: "strategy", label: "落地方式", def: "symlink", enum: ["copy", "symlink"] }
+      ], sum: function (p) { return (p.source_dir || "dist") + " → " + (p.web_root || "未填站点目录"); } },
+    "deploy.docker": { cat: "部署", label: "更新容器", zone: "deploy", deployOf: "docker",
+      params: [{ key: "up_command", label: "启动命令", def: "docker compose up -d --build", wide: true }],
+      sum: function (p) { return p.up_command || "docker compose up -d"; } },
+    "check.preflight": { cat: "校验", label: "发布前预检", zone: "pre", params: [],
+      sum: function () { return "端口 / 目录 / unit"; } },
+    "check.health": { cat: "校验", label: "健康检查", zone: "post",
+      params: [
+        { key: "url", label: "探活地址", def: "http://127.0.0.1:8080/actuator/health", wide: true },
+        { key: "expect_status", label: "期望状态码", def: "200" },
+        { key: "retries", label: "重试次数", def: "3" }
+      ], sum: function (p) { return p.expect_status || "200"; } },
+    "housekeeping.rotate": { cat: "收尾", label: "轮转历史产物", zone: "last",
+      params: [{ key: "keep_count", label: "保留份数", def: "5" }],
+      sum: function (p) { return "保留 " + (p.keep_count || "5") + " 份"; } }
+  };
+
+  var DEFAULTS = {
+    jar: ["source.checkout", "check.preflight", "build.maven", "deploy.jar", "check.health", "housekeeping.rotate"],
+    static: ["source.checkout", "check.preflight", "build.npm", "deploy.static", "check.health", "housekeeping.rotate"],
+    docker: ["source.checkout", "check.preflight", "deploy.docker", "check.health", "housekeeping.rotate"]
+  };
+
+  var state = { type: "jar", nodes: [], dirty: false, open: {} };
+
+  function newNode(t) {
+    var meta = CATALOG[t], p = {};
+    (meta.params || []).forEach(function (f) { p[f.key] = f.def; });
+    return { type: t, params: p };
+  }
+
+  function loadDefault() {
+    state.nodes = DEFAULTS[state.type].map(newNode);
+    state.dirty = false;
+  }
+
+  function zones(t) {
+    return CATALOG[t].zone;
+  }
+
+  // 插入位置：按 zone 的固定段落插入，保证序列永远合法
+  function insertAt(t) {
+    var z = zones(t), idx = state.nodes.length;
+    if (z === "first") idx = 0;
+    else if (z === "pre") idx = state.nodes.findIndex(function (n) { return zones(n.type) !== "pre" && zones(n.type) !== "first"; });
+    else if (z === "build") {
+      idx = state.nodes.findIndex(function (n) { return zones(n.type) === "deploy" || zones(n.type) === "post" || zones(n.type) === "last"; });
+    } else if (z === "deploy") {
+      idx = state.nodes.findIndex(function (n) { return zones(n.type) === "post" || zones(n.type) === "last"; });
+    } else if (z === "post") {
+      idx = state.nodes.findIndex(function (n) { return zones(n.type) === "last"; });
+    }
+    if (idx < 0) idx = state.nodes.length;
+    state.nodes.splice(idx, 0, newNode(t));
+    state.dirty = true;
+  }
+
+  function validate() {
+    var bad = [], ok = [];
+    var types = state.nodes.map(function (n) { return n.type; });
+    if (!types.length) { bad.push("流水线为空：至少要有拉取代码与部署节点"); return { bad: bad, ok: ok }; }
+    if (types[0] !== "source.checkout") bad.push("第 1 个节点必须是「拉取代码」");
+    else ok.push("从拉取代码开始");
+    var deploys = types.filter(function (t) { return zones(t) === "deploy"; });
+    if (deploys.length !== 1) bad.push("必须且只能有 1 个部署节点，当前 " + deploys.length + " 个");
+    else {
+      var want = "deploy." + state.type;
+      if (deploys[0] !== want) bad.push("部署节点应为「" + CATALOG[want].label + "」，与服务形态一致");
+      else ok.push("部署节点与服务形态一致");
+    }
+    var deployIdx = types.findIndex(function (t) { return zones(t) === "deploy"; });
+    types.forEach(function (t, i) {
+      if (zones(t) === "build" && deployIdx >= 0 && i > deployIdx) bad.push("第 " + (i + 1) + " 个节点：构建必须在部署之前");
+      if (t === "check.health" && deployIdx >= 0 && i < deployIdx) bad.push("第 " + (i + 1) + " 个节点：健康检查必须在部署之后");
+      if (zones(t) === "last" && i !== types.length - 1) bad.push("第 " + (i + 1) + " 个节点：收尾节点只能放最后");
+    });
+    state.nodes.forEach(function (n, i) {
+      (CATALOG[n.type].params || []).forEach(function (f) {
+        var v = (n.params[f.key] || "").toString().trim();
+        if (!v) bad.push("第 " + (i + 1) + " 个节点 · " + f.label + " 不能为空");
+      });
+    });
+    var port = document.getElementById("svcPort").value.trim();
+    if (state.type === "jar" && port && !/^\d+$/.test(port)) bad.push("端口必须是数字");
+    if (!types.some(function (t) { return t === "check.health"; }))
+      ok.push("未配置健康检查：发布失败不会自动回滚");
+    if (!types.some(function (t) { return t === "check.preflight"; }))
+      ok.push("未配置发布前预检");
+    var uniq = {};
+    types.forEach(function (t) {
+      if (CATALOG[t].repeat) return;
+      uniq[t] = (uniq[t] || 0) + 1;
+      if (uniq[t] > 1) bad.push("「" + CATALOG[t].label + "」重复出现");
+    });
+    if (!bad.length) ok.push("顺序与参数校验通过");
+    return { bad: bad, ok: ok };
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+
+  function name2() { return document.getElementById("svcName").value.trim() || "未命名服务"; }
+
+  function yamlText() {
+    var lines = ["# " + name2() + " · 由控制台节点编排生成", "- name: " + name2()];
+    lines.push("  deploy_type: " + state.type);
+    lines.push("  stages:");
+    state.nodes.forEach(function (n) {
+      var meta = CATALOG[n.type], p = n.params || {}, keys = Object.keys(p);
+      if (!keys.length) { lines.push("    - type: " + n.type); return; }
+      lines.push("    - type: " + n.type);
+      lines.push("      params:");
+      keys.forEach(function (k) { lines.push("        " + k + ': "' + p[k] + '"'); });
+    });
+    return lines.join("\n");
+  }
+
+  function renderLib() {
+    var used = {};
+    state.nodes.forEach(function (n) { if (!CATALOG[n.type].repeat) used[n.type] = 1; });
+    var groups = {}, order = [];
+    Object.keys(CATALOG).forEach(function (t) {
+      var c = CATALOG[t].cat;
+      if (!groups[c]) { groups[c] = []; order.push(c); }
+      groups[c].push(t);
+    });
+    var html = order.map(function (c) {
+      var items = groups[c].map(function (t) {
+        var meta = CATALOG[t], isUsed = used[t];
+        return '<div class="lib-item ' + (isUsed ? "used" : "") + '" data-add="' + t + '">' +
+          '<span>' + esc(meta.label) + "</span><small>" + t + "</small></div>";
+      }).join("");
+      return '<div class="lib-group"><h3>' + c + "</h3>" + items + "</div>";
+    }).join("");
+    document.getElementById("lib").innerHTML = html;
+  }
+
+  function renderSeq() {
+    var html = state.nodes.map(function (n, i) {
+      var meta = CATALOG[n.type], open = state.open[i], sum = meta.sum ? meta.sum(n.params || {}) : "";
+      var fields = (meta.params || []).map(function (f) {
+        var v = (n.params || {})[f.key] === undefined ? f.def : (n.params || {})[f.key];
+        var input = f.enum
+          ? '<select data-i="' + i + '" data-k="' + f.key + '">' + f.enum.map(function (o) {
+              return '<option ' + (o === v ? "selected" : "") + ">" + esc(o) + "</option>";
+            }).join("") + "</select>"
+          : '<input data-i="' + i + '" data-k="' + f.key + '" value="' + esc(v) + '" />';
+        return '<div class="field ' + (f.wide ? "wide" : "") + '"><label>' + esc(f.label) +
+          (f.def ? "" : "") + "</label>" + input + "</div>";
+      }).join("");
+      return '<div class="node ' + (open ? "" : "") + '">' +
+        '<div class="node-head">' +
+          '<span class="node-no">' + (i + 1) + "</span>" +
+          '<span class="node-name">' + esc(meta.label) + "</span>" +
+          '<span class="node-sum">' + esc(sum) + "</span>" +
+          '<span class="node-ops">' +
+            '<button class="icon-btn" data-op="toggle" data-i="' + i + '">' + (open ? "−" : "+") + "</button>" +
+            '<button class="icon-btn" data-op="up" data-i="' + i + '" ' + (i === 0 ? "disabled" : "") + ">↑</button>" +
+            '<button class="icon-btn" data-op="down" data-i="' + i + '" ' + (i === state.nodes.length - 1 ? "disabled" : "") + ">↓</button>" +
+            '<button class="icon-btn" data-op="del" data-i="' + i + '">×</button>' +
+          "</span>" +
+        "</div>" +
+        (open ? '<div class="node-params">' + fields + "</div>" : "") +
+      "</div>";
+    }).join("");
+    document.getElementById("seq").innerHTML = html || '<div class="field" style="color:#98a2b3">还没有节点，从左侧节点库添加</div>';
+    document.getElementById("banner").style.display = state.dirty ? "none" : "flex";
+  }
+
+  function render() {
+    var v = validate();
+    document.getElementById("yaml").textContent = yamlText();
+    document.getElementById("checks").innerHTML =
+      v.bad.map(function (m) { return '<div class="check bad"><span>✗</span><span>' + esc(m) + "</span></div>"; }).join("") +
+      v.ok.map(function (m) { return '<div class="check ok"><span>✓</span><span>' + esc(m) + "</span></div>"; }).join("");
+    document.getElementById("save").disabled = v.bad.length > 0;
+    document.getElementById("footHint").textContent = v.bad.length
+      ? "还有 " + v.bad.length + " 处需要修正"
+      : "校验通过，保存即写入 services.local.yaml 并热生效";
+    renderLib();
+    renderSeq();
+  }
+
+  document.getElementById("lib").addEventListener("click", function (e) {
+    var el = e.target.closest("[data-add]");
+    if (!el || el.classList.contains("used")) return;
+    insertAt(el.dataset.add);
+    render();
+  });
+
+  document.getElementById("seq").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-op]");
+    if (!btn) return;
+    var i = Number(btn.dataset.i), op = btn.dataset.op;
+    if (op === "toggle") { state.open[i] = !state.open[i]; }
+    else if (op === "del") { state.nodes.splice(i, 1); state.dirty = true; }
+    else if (op === "up" && i > 0) { var a = state.nodes[i - 1]; state.nodes[i - 1] = state.nodes[i]; state.nodes[i] = a; state.dirty = true; }
+    else if (op === "down" && i < state.nodes.length - 1) { var b = state.nodes[i + 1]; state.nodes[i + 1] = state.nodes[i]; state.nodes[i] = b; state.dirty = true; }
+    render();
+  });
+
+  document.getElementById("seq").addEventListener("input", onParam);
+  document.getElementById("seq").addEventListener("change", onParam);
+
+  function onParam(e) {
+    var el = e.target.closest("[data-k]");
+    if (!el) return;
+    var i = Number(el.dataset.i);
+    state.nodes[i].params[el.dataset.k] = el.value;
+    state.dirty = true;
+    render();
+  }
+
+  document.querySelectorAll(".type").forEach(function (el) {
+    el.addEventListener("click", function () {
+      document.querySelectorAll(".type").forEach(function (x) { x.classList.remove("on"); });
+      el.classList.add("on");
+      state.type = el.dataset.type;
+      loadDefault();
+      state.open = {};
+      render();
+    });
+  });
+
+  document.getElementById("svcName").addEventListener("input", render);
+  document.getElementById("svcPort").addEventListener("input", render);
+
+  document.getElementById("save").addEventListener("click", function () {
+    var v = validate();
+    if (v.bad.length) return;
+    alert("原型演示：已保存 " + state.nodes.length + " 个节点\n\n" + yamlText());
+  });
+
+  loadDefault();
+  render();
+})();
+</script>
+</body>
+</html>
