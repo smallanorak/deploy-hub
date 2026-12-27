@@ -932,7 +932,7 @@
   // ---------- 构建结果（按服务分组的线上版本与历史成功版本） ----------
   async function loadReleases() {
     if (!els.releasesGroups) return;
-    els.releasesGroups.innerHTML = '<tr><td colspan="6" class="empty-hint">正在加载…</td></tr>';
+    els.releasesGroups.innerHTML = '<tr><td colspan="5" class="empty-hint">正在加载…</td></tr>';
     try {
       var names = state.services.map(function (s) { return s.name; });
       var results = await Promise.all(names.map(function (n) {
@@ -953,14 +953,14 @@
   function renderReleases() {
     if (!els.releasesGroups) return;
     if (!state.releases) {
-      els.releasesGroups.innerHTML = '<tr><td colspan="6" class="empty-hint">暂无数据</td></tr>';
+      els.releasesGroups.innerHTML = '<tr><td colspan="5" class="empty-hint">暂无数据</td></tr>';
       return;
     }
     fillRelServiceFilter();
     syncRelChips();
 
     var names = state.services.map(function (s) { return s.name; });
-    var rows = [];
+    var groups = [];
     var notes = [];
     names.forEach(function (n) {
       if (state.relService && state.relService !== n) return;
@@ -980,48 +980,64 @@
         if (a.is_current !== b.is_current) return a.is_current ? -1 : 1;
         return String(b.started_at || "").localeCompare(String(a.started_at || ""));
       });
+      var rows = [];
       sorted.forEach(function (r) {
         var gone = r.available === false;
         if (state.relOnlyAvailable && gone) return;
         if (state.relOnlyGone && !gone) return;
-        rows.push({ svc: n, rel: r, gone: gone });
+        rows.push({ rel: r, gone: gone });
       });
+      if (!rows.length) return;
+      var current = null;
+      items.forEach(function (r) { if (r.is_current) current = r; });
+      groups.push({ name: n, deployType: d.deploy_type, rows: rows, current: current });
     });
 
+    var total = groups.reduce(function (acc, g) { return acc + g.rows.length; }, 0);
+
     if (els.relCount) {
-      els.relCount.textContent = rows.length ? rows.length + " 个版本" : "";
+      els.relCount.textContent = total ? total + " 个版本 · " + groups.length + " 个服务" : "";
     }
     if (els.releasesNote) {
       els.releasesNote.textContent = notes.length ? notes.join("；") : "";
     }
 
-    if (!rows.length) {
-      els.releasesGroups.innerHTML = '<tr><td colspan="6" class="empty-hint">' +
+    if (!total) {
+      els.releasesGroups.innerHTML = '<tr><td colspan="5" class="empty-hint">' +
         (state.relOnlyAvailable || state.relOnlyGone
           ? "当前筛选下没有版本，再点一次筛选条件可取消"
           : "还没有成功发布版本") + "</td></tr>";
       return;
     }
 
-    els.releasesGroups.innerHTML = rows.map(function (item) {
-      var r = item.rel;
-      var gone = item.gone;
-      var disabled = r.is_current || gone || !canDo("operator");
-      var stateHtml = r.is_current
-        ? '<span class="badge st-success"><i class="st-dot"></i>当前线上</span>'
-        : (gone ? '<span class="tag-warn">产物已清理</span>' : '<span class="badge st-pending">可回滚</span>');
-      var modeTag = r.mode === "rollback" ? ' <span class="tag-auto">回滚产物</span>' : "";
-      var btn = gone
-        ? '<button type="button" class="btn btn-ghost btn-small" disabled title="产物已按保留策略清理，不可回滚">已清理</button>'
-        : '<button type="button" class="btn btn-ghost btn-small" data-rollback="' + esc(item.svc) +
-          '" data-id="' + esc(r.id) + '"' + (disabled ? " disabled" : "") + ">回滚</button>";
-      return '<tr class="' + (gone ? "rel-row--gone" : "") + '">' +
-        '<td class="col-service"><span class="svc-name">' + esc(item.svc) + "</span></td>" +
-        '<td><code class="chip">' + esc(r.artifact || "—") + "</code></td>" +
-        '<td class="col-commit"><code class="commit">' + esc(shortCommit(r.commit)) + "</code>" + modeTag + "</td>" +
-        '<td class="col-time muted">' + esc(fmtTime(r.started_at)) + "</td>" +
-        '<td class="col-state">' + stateHtml + "</td>" +
-        '<td class="col-act">' + btn + "</td></tr>";
+    // 一个服务一组：组头写服务名、版本数与当前线上提交，版本行不再重复服务名
+    els.releasesGroups.innerHTML = groups.map(function (g) {
+      var head = '<tr class="group-row"><td colspan="5">' +
+        '<span class="group-name">' + esc(g.name) + "</span>" +
+        '<span class="group-stat">' + g.rows.length + " 个版本" +
+        (g.deployType ? " · " + esc(g.deployType) : "") +
+        (g.current ? ' · 当前线上 <code class="commit">' + esc(shortCommit(g.current.commit)) + "</code>" : "") +
+        "</span></td></tr>";
+      var body = g.rows.map(function (item) {
+        var r = item.rel;
+        var gone = item.gone;
+        var disabled = r.is_current || gone || !canDo("operator");
+        var stateHtml = r.is_current
+          ? '<span class="badge st-success"><i class="st-dot"></i>当前线上</span>'
+          : (gone ? '<span class="tag-warn">产物已清理</span>' : '<span class="badge st-pending">可回滚</span>');
+        var modeTag = r.mode === "rollback" ? ' <span class="tag-auto">回滚产物</span>' : "";
+        var btn = gone
+          ? '<button type="button" class="btn btn-ghost btn-small" disabled title="产物已按保留策略清理，不可回滚">已清理</button>'
+          : '<button type="button" class="btn btn-ghost btn-small" data-rollback="' + esc(g.name) +
+            '" data-id="' + esc(r.id) + '"' + (disabled ? " disabled" : "") + ">回滚</button>";
+        return '<tr class="' + (gone ? "rel-row--gone" : "") + '">' +
+          '<td><code class="chip">' + esc(r.artifact || "—") + "</code></td>" +
+          '<td class="col-commit"><code class="commit">' + esc(shortCommit(r.commit)) + "</code>" + modeTag + "</td>" +
+          '<td class="col-time muted">' + esc(fmtTime(r.started_at)) + "</td>" +
+          '<td class="col-state">' + stateHtml + "</td>" +
+          '<td class="col-act">' + btn + "</td></tr>";
+      }).join("");
+      return head + body;
     }).join("");
 
     els.releasesGroups.querySelectorAll("[data-rollback]").forEach(function (btn) {
@@ -3201,4 +3217,5 @@ function findService(name) {
 
   init();
 })();
+
 

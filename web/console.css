@@ -363,6 +363,15 @@
   letter-spacing: 0.02em;
 }
 
+.group-row .group-name {
+  margin-right: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.group-row .group-stat { color: var(--text-dim); }
+
 /* 空态：表格内的空态不要撑出巨大空白 */
 .table .empty-hint {
   height: auto;
