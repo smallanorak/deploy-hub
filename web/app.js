@@ -1233,7 +1233,7 @@
       els.ovFailNum.textContent = "—";
       els.ovQueueNum.textContent = "—";
       els.ovUnhealthyNum.textContent = "—";
-      if (els.ovRateNum) els.ovRateNum.textContent = "…";
+      if (els.ovRateNum && !state.metrics) els.ovRateNum.textContent = "…";
       els.ovRefresh.textContent = "正在加载…";
       renderAttention();
       renderRecentRuns();
@@ -1245,6 +1245,11 @@
     els.ovBehindNum.textContent = c.behind || 0;
     els.ovFailNum.textContent = c.failures_24h || 0;
     els.ovQueueNum.textContent = (c.queue_len || 0) + "/" + (c.max_parallel || 1);
+    // 成功率来自指标接口，概览重绘时一并补上，避免两边谁先回来谁说了算
+    if (state.metrics && els.ovRateNum) {
+      els.ovRateNum.textContent =
+        state.metrics.success_rate == null ? "—" : state.metrics.success_rate + "%";
+    }
     els.ovBehind.classList.toggle("is-on", state.onlyBehind);
     els.ovBehind.classList.toggle("is-hot", (c.behind || 0) > 0);
     var unhealthy = state.services.filter(function (s) {
