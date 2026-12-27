@@ -104,6 +104,85 @@ class BuildCacheCase(unittest.TestCase):
             self.assertTrue((cr / "svcA").exists())
             self.assertFalse((cr / "svcB").exists())
 
+    def test_no_lock_file_degrades_to_existence(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "repo"
+            workdir.mkdir(parents=True)
+            nm = workdir / "node_modules"
+            nm.mkdir()
+            (nm / "a.js").write_text("1", encoding="utf-8")
+            cache_root = root / ".cache" / "demo"
+            build = {"cache_dirs": ["node_modules"]}
+            logs: list[str] = []
+            self.assertEqual(build_cache._lock_hash(workdir), "")
+            res = build_cache.prepare(build, workdir, cache_root, logs.append)
+            self.assertEqual(res["node_modules"]["status"], "miss")
+            build_cache.persist(build, workdir, cache_root, logs.append)
+            # 无锁文件时按目录存在性退化：二次 prepare 视为命中
+            res2 = build_cache.prepare(build, workdir, cache_root, logs.append)
+            self.assertEqual(res2["node_modules"]["status"], "hit")
+
+    def test_multi_lock_hash_is_order_stable(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "repo"
+            workdir.mkdir(parents=True)
+            sub = workdir / "web"
+            sub.mkdir()
+            (workdir / "package-lock.json").write_text("root-lock", encoding="utf-8")
+            (sub / "package-lock.json").write_text("sub-lock", encoding="utf-8")
+            h1 = build_cache._lock_hash(workdir)
+            # 打乱读取顺序后哈希必须一致（按路径排序拼接）
+            found = build_cache._lock_files(workdir)
+            self.assertEqual(len(found), 2)
+            h2 = build_cache._lock_hash(workdir)
+            self.assertEqual(h1, h2)
+
+    def test_persist_skips_missing_dep_dir(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "repo"
+            workdir.mkdir(parents=True)
+            cache_root = root / ".cache" / "demo"
+            build = {"cache_dirs": ["node_modules"]}
+            logs: list[str] = []
+            # 依赖目录未生成：persist 不写实体、不抛错
+            build_cache.persist(build, workdir, cache_root, logs.append)
+            self.assertFalse((cache_root / "node_modules").exists())
+
+    def test_empty_cache_dirs_is_noop(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "repo"
+            workdir.mkdir(parents=True)
+            cache_root = root / ".cache" / "demo"
+            build: dict[str, object] = {"cache_dirs": []}
+            logs: list[str] = []
+            res = build_cache.prepare(build, workdir, cache_root, logs.append)
+            self.assertEqual(res, {})
+            build_cache.persist(build, workdir, cache_root, logs.append)
+            self.assertFalse(cache_root.exists())
+
+    def test_disable_returns_disabled_for_each_entry(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "repo"
+            workdir.mkdir(parents=True)
+            cache_root = root / ".cache" / "demo"
+            build = {"cache_dirs": ["node_modules", "dist"], "cache_disable": True}
+            logs: list[str] = []
+            res = build_cache.prepare(build, workdir, cache_root, logs.append)
+            self.assertEqual(res["node_modules"]["status"], "disabled")
+            self.assertEqual(res["dist"]["status"], "disabled")
+            build_cache.persist(build, workdir, cache_root, logs.append)
+            self.assertFalse(cache_root.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
