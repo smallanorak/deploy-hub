@@ -12,6 +12,7 @@
   <title>deploy-hub · 轻量发布平台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23111827'/%3E%3Cpath d='M8 3.5 12.5 12h-9z' fill='%23f9fafb'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./console.css" />
 </head>
 <body>
   <!-- 登录闸门：库里配了账号且未登录时全屏显示，登录成功后隐藏 -->
@@ -42,218 +43,315 @@
     </form>
   </div>
 
-  <header class="topbar">
-    <div class="topbar-left">
-      <span class="brand-mark" aria-hidden="true">▲</span>
-      <span class="brand-text">
+  <div class="app-shell">
+    <!-- 左侧导航：四个视图常驻，底部放引擎状态与队列 -->
+    <aside class="sidebar" aria-label="侧栏">
+      <div class="sb-brand">
+        <span class="brand-mark" aria-hidden="true">▲</span>
         <span class="brand-name">deploy-hub</span>
         <span class="brand-version" id="meta-version"></span>
-      </span>
-    </div>
-    <div class="topbar-status">
-      <span class="engine" title="引擎状态">
-        <span class="dot" id="engine-dot"></span>
-        <span id="engine-text">加载中…</span>
-      </span>
-      <span class="queue-chip" id="queue-chip" hidden title="等待中的发布">排队中</span>
-      <div class="queue-panel" id="queue-panel" hidden>
-        <div class="queue-panel-head">
-          <strong>发布队列</strong>
-          <span class="muted" id="queue-panel-meta"></span>
-        </div>
-        <div class="queue-list" id="queue-list"></div>
-        <p class="queue-tip muted">同一时间只跑一个任务；排队中的可以撤销，正在跑的到实时面板点「取消发布」。</p>
       </div>
-      <span class="current-deploy" id="current-deploy-wrap" hidden>
-        当前发布：<code id="current-deploy-id"></code>
-      </span>
-      <button type="button" id="menu-toggle" class="btn btn-ghost btn-small menu-toggle"
-              aria-label="更多操作" aria-expanded="false" aria-controls="topbar-more">☰</button>
-      <div class="topbar-more" id="topbar-more">
-        <button type="button" id="audit-open" class="btn btn-ghost btn-small" hidden>审计</button>
-        <button type="button" id="notify-open" class="btn btn-ghost btn-small" hidden title="给已配置的通知渠道各发一条测试消息">通知自检</button>
-        <div class="user-menu" id="user-menu" hidden>
-          <button type="button" id="user-chip" class="user-chip" aria-expanded="false"
-                  aria-haspopup="true"></button>
-          <div class="user-drop" id="user-drop" hidden>
-            <button type="button" class="drop-item" id="user-admin" hidden>用户管理</button>
-            <button type="button" class="drop-item" id="user-pwd">修改密码</button>
-            <button type="button" class="drop-item" id="user-logout">退出登录</button>
+      <nav class="nav-side" id="tabs" role="tablist" aria-label="主导航">
+        <button type="button" class="tab-link active" data-tab="overview" role="tab" aria-selected="true">总览</button>
+        <button type="button" class="tab-link" data-tab="projects" role="tab" aria-selected="false">服务</button>
+        <button type="button" class="tab-link" data-tab="runs" role="tab" aria-selected="false">发布记录</button>
+        <button type="button" class="tab-link" data-tab="releases" role="tab" aria-selected="false">版本与回滚</button>
+      </nav>
+      <div class="sb-foot">
+        <span class="engine" title="引擎状态">
+          <span class="dot" id="engine-dot"></span>
+          <span id="engine-text">加载中…</span>
+        </span>
+        <span class="queue-chip" id="queue-chip" hidden title="等待中的发布">排队中</span>
+        <div class="queue-panel" id="queue-panel" hidden>
+          <div class="queue-panel-head">
+            <strong>发布队列</strong>
+            <span class="muted" id="queue-panel-meta"></span>
+          </div>
+          <div class="queue-list" id="queue-list"></div>
+          <p class="queue-tip muted">同一时间只跑一个任务；排队中的可以撤销，正在跑的到实时面板点「取消发布」。</p>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="current-deploy" id="current-deploy-wrap" hidden>
+            当前发布：<code id="current-deploy-id"></code>
+          </span>
+        </div>
+        <div class="topbar-status">
+          <button type="button" id="menu-toggle" class="btn btn-ghost btn-small menu-toggle"
+                  aria-label="更多操作" aria-expanded="false" aria-controls="topbar-more">☰</button>
+          <div class="topbar-more" id="topbar-more">
+            <button type="button" id="audit-open" class="btn btn-ghost btn-small" hidden>审计</button>
+            <button type="button" id="notify-open" class="btn btn-ghost btn-small" hidden title="给已配置的通知渠道各发一条测试消息">通知自检</button>
+            <div class="user-menu" id="user-menu" hidden>
+              <button type="button" id="user-chip" class="user-chip" aria-expanded="false"
+                      aria-haspopup="true"></button>
+              <div class="user-drop" id="user-drop" hidden>
+                <button type="button" class="drop-item" id="user-admin" hidden>用户管理</button>
+                <button type="button" class="drop-item" id="user-pwd">修改密码</button>
+                <button type="button" class="drop-item" id="user-logout">退出登录</button>
+              </div>
+            </div>
+            <div class="token-box" id="token-box" hidden>
+              <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
+              <div class="token-fields" id="token-fields">
+                <label for="token-input">访问令牌</label>
+                <input type="password" id="token-input" placeholder="Bearer 令牌" autocomplete="off" />
+                <button type="button" id="token-save" class="btn btn-small">保存</button>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="token-box" id="token-box" hidden>
-          <button type="button" id="token-toggle" class="btn btn-ghost btn-small" title="访问令牌">令牌</button>
-          <div class="token-fields" id="token-fields">
-            <label for="token-input">访问令牌</label>
-            <input type="password" id="token-input" placeholder="Bearer 令牌" autocomplete="off" />
-            <button type="button" id="token-save" class="btn btn-small">保存</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  </header>
+      </header>
 
-  <!-- 平台自检提示：磁盘/内存水位，正常时不占位 -->
-  <div class="sys-banner" id="sys-banner" role="status" aria-live="polite" hidden></div>
+      <!-- 平台自检提示：磁盘/内存水位，正常时不占位 -->
+      <div class="sys-banner" id="sys-banner" role="status" aria-live="polite" hidden></div>
 
-  <main class="container">
-    <nav class="nav-tabs" id="tabs" role="tablist">
-      <button type="button" class="tab-link active" data-tab="overview" role="tab">整体发布总览</button>
-      <button type="button" class="tab-link" data-tab="projects" role="tab">项目列表</button>
-      <button type="button" class="tab-link" data-tab="runs" role="tab">构建记录</button>
-      <button type="button" class="tab-link" data-tab="releases" role="tab">构建结果</button>
-    </nav>
-
-    <section class="pane" id="pane-overview">
-    <!-- 概览条：打开页面先看有没有事，数字都能点开对应筛选 -->
-    <div class="overview" id="overview" hidden>
-      <button type="button" class="ov-item" id="ov-total" title="全部服务">
-        <span class="ov-num" id="ov-total-num">0</span><span class="ov-label">个服务</span>
-      </button>
-      <button type="button" class="ov-item ov-item--behind" id="ov-behind" title="有未发布的新提交，点此只看这些">
-        <span class="ov-num" id="ov-behind-num">0</span><span class="ov-label">个有更新</span>
-      </button>
-      <button type="button" class="ov-item ov-item--unhealthy" id="ov-unhealthy" title="当前健康探测异常，点此只看这些">
-        <span class="ov-num" id="ov-unhealthy-num">0</span><span class="ov-label">个异常</span>
-      </button>
-      <button type="button" class="ov-item ov-item--fail" id="ov-fail" title="近 24 小时失败的发布，点此看明细">
-        <span class="ov-num" id="ov-fail-num">0</span><span class="ov-label">24h 失败</span>
-      </button>
-      <button type="button" class="ov-item" id="ov-rate" title="近 7 天成功率，点开看各服务的 P50 / P95 耗时">
-        <span class="ov-num" id="ov-rate-num">…</span><span class="ov-label">7 日成功率</span>
-      </button>
-      <button type="button" class="ov-item" id="ov-queue" title="队列与并发额度">
-        <span class="ov-num" id="ov-queue-num">0/0</span><span class="ov-label">队列 / 额度</span>
-      </button>
-      <span class="ov-refresh muted" id="ov-refresh"></span>
-    </div>
-    </section><!-- /pane-overview -->
-    <section class="pane" id="pane-projects">
-    <section class="section">
-      <div class="section-head">
-        <div class="section-title">
-          <h2>服务列表</h2>
-          <p class="section-desc">每条配置对应一个可发布目标：拉代码、构建、落包、健康检查，失败自动回滚</p>
-        </div>
-        <div class="section-actions">
-          <input type="search" id="service-q" class="input input-small"
-                 placeholder="过滤服务名 / 分组 / 描述" aria-label="过滤服务"
-                 autocomplete="off">
-          <span class="muted" id="service-count"></span>
-          <button type="button" id="refresh-services" class="btn btn-ghost btn-small">刷新</button>
-          <button type="button" id="add-service" class="btn btn-primary">＋ 新增服务</button>
-        </div>
-      </div>
-      <div class="grid" id="services-grid">
-        <p class="empty-hint">正在加载服务…</p>
-      </div>
-    </section>
-    </section><!-- /pane-projects -->
-
-    <!-- 进行中的发布（实时日志）：全局浮层，不归属某个 Tab -->
-    <section class="section" id="active-section" hidden>
-      <div class="section-head">
-        <div class="section-title">
-          <h2>发布进行中</h2>
-          <p class="section-desc">日志实时推送，可随时取消；页面关闭不影响远端执行</p>
-        </div>
-        <div class="section-actions">
-          <label class="autoscroll-toggle">
-            <input type="checkbox" id="autoscroll-toggle" checked /> 自动滚动
-          </label>
-          <button type="button" id="cancel-deploy" class="btn btn-danger btn-small">取消发布</button>
-          <button type="button" id="close-active" class="btn btn-ghost btn-small">收起</button>
-        </div>
-      </div>
-      <div class="active-banner" id="active-banner" hidden></div>
-      <div class="active-meta" id="active-meta"></div>
-      <div class="steps" id="active-steps"></div>
-      <div class="log-panel">
-        <div class="log-head">
-          <span class="log-title">实时日志</span>
-          <div class="log-tools">
-            <input type="search" id="log-filter" class="log-filter" placeholder="筛选关键字" autocomplete="off" />
-            <label class="log-errors-toggle" title="只显示 error / 失败 / 异常行">
-              <input type="checkbox" id="log-only-errors" /> 只看错误
+      <main class="container">
+        <!-- 进行中的发布（实时日志）：全局浮层，任何视图都可能出现 -->
+        <section class="panel panel-active" id="active-section" hidden>
+          <div class="panel-head">
+            <h2>发布进行中</h2>
+            <span class="muted">日志实时推送，可随时取消；页面关闭不影响远端执行</span>
+            <span class="toolbar-spacer"></span>
+            <label class="autoscroll-toggle">
+              <input type="checkbox" id="autoscroll-toggle" checked /> 自动滚动
             </label>
-            <span class="log-hint" id="log-filter-count"></span>
-            <span class="log-hint stream-hint" id="stream-hint" hidden></span>
+            <button type="button" id="cancel-deploy" class="btn btn-danger btn-small">取消发布</button>
+            <button type="button" id="close-active" class="btn btn-ghost btn-small">收起</button>
           </div>
-        </div>
-        <div id="active-log" class="log-body"></div>
-      </div>
-    </section>
+          <div class="active-banner" id="active-banner" hidden></div>
+          <div class="active-meta" id="active-meta"></div>
+          <div class="steps" id="active-steps"></div>
+          <div class="log-panel">
+            <div class="log-head">
+              <span class="log-title">实时日志</span>
+              <div class="log-tools">
+                <input type="search" id="log-filter" class="log-filter" placeholder="筛选关键字" autocomplete="off" />
+                <label class="log-errors-toggle" title="只显示 error / 失败 / 异常行">
+                  <input type="checkbox" id="log-only-errors" /> 只看错误
+                </label>
+                <span class="log-hint" id="log-filter-count"></span>
+                <span class="log-hint stream-hint" id="stream-hint" hidden></span>
+              </div>
+            </div>
+            <div id="active-log" class="log-body"></div>
+          </div>
+        </section>
 
-    <!-- 历史记录 -->
-    <section class="pane" id="pane-runs">
-    <section class="section" id="history-section">
-      <div class="section-head">
-        <div class="section-title">
-          <h2>构建记录</h2>
-          <p class="section-desc">点击任意一行查看阶段耗时与完整日志</p>
-        </div>
-        <div class="section-actions">
-          <input type="search" id="history-q" class="input input-small"
-                 placeholder="搜 commit / 操作人" autocomplete="off" />
-          <button type="button" id="history-failed-chip" class="chip-toggle"
-                  title="只看失败的发布">仅看失败</button>
-          <button type="button" id="history-today" class="chip-toggle" title="只看今天">今天</button>
-          <button type="button" id="history-week" class="chip-toggle" title="只看近 7 天">近 7 天</button>
-          <select id="history-status-filter" class="select select-small">
-            <option value="">全部状态</option>
-            <option value="success">成功</option>
-            <option value="failed">失败</option>
-            <option value="running">进行中</option>
-            <option value="cancelled">已取消</option>
-          </select>
-          <select id="history-service-filter" class="select">
-            <option value="">全部服务</option>
-          </select>
-          <button type="button" id="refresh-history" class="btn btn-ghost btn-small">刷新</button>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table class="table" id="history-table">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>服务</th>
-              <th>分支</th>
-              <th>触发 / 操作人</th>
-              <th>状态</th>
-              <th>Commit</th>
-              <th>耗时</th>
-              <th>错误摘要</th>
-            </tr>
-          </thead>
-          <tbody id="history-body">
-            <tr><td colspan="8" class="empty-hint">正在加载…</td></tr>
-          </tbody>
-        </table>
-        <div class="table-foot" id="history-foot" hidden>
-          <span id="history-count"></span>
-          <button type="button" id="history-more" class="btn btn-ghost btn-small" hidden>加载更多</button>
-        </div>
-      </div>
-    </section>
-    </section><!-- /pane-runs -->
+        <!-- 总览：KPI 条 + 需要处理 + 最近发布，两张表都是入口 -->
+        <section class="pane active" id="pane-overview">
+          <div class="page-head">
+            <div class="page-title">
+              <h1>总览</h1>
+              <p>服务健康、远端同步与最近动作；点任意数字或行继续下钻</p>
+            </div>
+            <div class="page-actions">
+              <span class="muted" id="ov-refresh"></span>
+            </div>
+          </div>
+          <div class="kpis" id="overview" hidden>
+            <button type="button" class="ov-item" id="ov-total" title="全部服务">
+              <span class="ov-label">服务</span>
+              <span class="ov-num" id="ov-total-num">0</span>
+            </button>
+            <button type="button" class="ov-item ov-item--behind" id="ov-behind" title="有未发布的新提交，点此只看这些">
+              <span class="ov-label">有更新</span>
+              <span class="ov-num" id="ov-behind-num">0</span>
+            </button>
+            <button type="button" class="ov-item ov-item--unhealthy" id="ov-unhealthy" title="当前健康探测异常，点此只看这些">
+              <span class="ov-label">异常</span>
+              <span class="ov-num" id="ov-unhealthy-num">0</span>
+            </button>
+            <button type="button" class="ov-item ov-item--fail" id="ov-fail" title="近 24 小时失败的发布，点此看明细">
+              <span class="ov-label">24h 失败</span>
+              <span class="ov-num" id="ov-fail-num">0</span>
+            </button>
+            <button type="button" class="ov-item" id="ov-rate" title="近 7 天成功率，点开看各服务的 P50 / P95 耗时">
+              <span class="ov-label">7 日成功率</span>
+              <span class="ov-num" id="ov-rate-num">…</span>
+            </button>
+            <button type="button" class="ov-item" id="ov-queue" title="队列与并发额度">
+              <span class="ov-label">队列 / 额度</span>
+              <span class="ov-num" id="ov-queue-num">0/0</span>
+            </button>
+          </div>
 
-    <!-- 构建结果：按服务分组的线上版本与历史成功版本 -->
-    <section class="pane" id="pane-releases">
-      <div class="section-head">
-        <div class="section-title">
-          <h2>构建结果</h2>
-          <p class="section-desc">各服务线上当前版本与历史成功版本，产物可用时可回滚</p>
-        </div>
-        <div class="section-actions">
-          <button type="button" id="refresh-releases" class="btn btn-ghost btn-small">刷新</button>
-        </div>
-      </div>
-      <div class="releases-groups" id="releases-groups">
-        <p class="empty-hint">正在加载…</p>
-      </div>
-    </section>
-  </main>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>需要处理</h2>
+              <span class="muted" id="ov-attention-note"></span>
+              <span class="toolbar-spacer"></span>
+              <button type="button" class="link-btn" id="ov-all-services">全部服务 →</button>
+            </div>
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>服务</th><th>问题</th><th>当前版本</th><th>最近发布</th><th class="col-act">操作</th>
+                </tr>
+              </thead>
+              <tbody id="ov-attention">
+                <tr><td colspan="5" class="empty-hint">正在加载…</td></tr>
+              </tbody>
+            </table>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>最近发布</h2>
+              <span class="toolbar-spacer"></span>
+              <button type="button" class="link-btn" id="ov-all-runs">全部记录 →</button>
+            </div>
+            <table class="table">
+              <thead>
+                <tr><th>时间</th><th>服务</th><th>状态</th><th>提交</th><th>耗时</th></tr>
+              </thead>
+              <tbody id="ov-recent">
+                <tr><td colspan="5" class="empty-hint">正在加载…</td></tr>
+              </tbody>
+            </table>
+          </section>
+        </section>
+
+        <!-- 服务：一行一个可发布目标，字段即列，动作在行尾 -->
+        <section class="pane" id="pane-projects">
+          <div class="page-head">
+            <div class="page-title">
+              <h1>服务</h1>
+              <p>每条配置对应一个可发布目标：拉代码、构建、落包、健康检查，失败自动回滚</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" id="add-service" class="btn btn-primary">＋ 新增服务</button>
+            </div>
+          </div>
+          <div class="toolbar">
+            <input type="search" id="service-q" class="input input-small"
+                   placeholder="过滤服务名 / 分组 / 描述" aria-label="过滤服务"
+                   autocomplete="off">
+            <button type="button" id="proj-only-behind" class="chip-toggle" title="只看有未发布提交的服务">有更新</button>
+            <button type="button" id="proj-only-unhealthy" class="chip-toggle" title="只看健康探测异常的服务">异常</button>
+            <span class="muted" id="service-count"></span>
+            <span class="toolbar-spacer"></span>
+            <button type="button" id="refresh-services" class="btn btn-ghost btn-small">刷新</button>
+          </div>
+          <div class="panel panel-flush">
+            <table class="table table-services">
+              <thead>
+                <tr>
+                  <th class="col-pick"><span class="sr-only">选择</span></th>
+                  <th>服务</th>
+                  <th class="col-type">类型</th>
+                  <th>健康</th>
+                  <th>与远端</th>
+                  <th>当前版本</th>
+                  <th>最近发布</th>
+                  <th class="col-squares">近 10 次</th>
+                  <th class="col-act">操作</th>
+                </tr>
+              </thead>
+              <tbody id="services-grid">
+                <tr><td colspan="9" class="empty-hint">正在加载服务…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 发布记录：按天分组的历史表 -->
+        <section class="pane" id="pane-runs">
+          <div class="page-head">
+            <div class="page-title">
+              <h1>发布记录</h1>
+              <p>点击任意一行查看阶段耗时与完整日志</p>
+            </div>
+          </div>
+          <div class="toolbar">
+            <input type="search" id="history-q" class="input input-small"
+                   placeholder="搜 commit / 操作人" autocomplete="off" />
+            <button type="button" id="history-failed-chip" class="chip-toggle" title="只看失败的发布">仅看失败</button>
+            <button type="button" id="history-today" class="chip-toggle" title="只看今天">今天</button>
+            <button type="button" id="history-week" class="chip-toggle" title="只看近 7 天">近 7 天</button>
+            <select id="history-status-filter" class="select select-small">
+              <option value="">全部状态</option>
+              <option value="success">成功</option>
+              <option value="failed">失败</option>
+              <option value="running">进行中</option>
+              <option value="cancelled">已取消</option>
+            </select>
+            <select id="history-service-filter" class="select select-small">
+              <option value="">全部服务</option>
+            </select>
+            <span class="toolbar-spacer"></span>
+            <button type="button" id="refresh-history" class="btn btn-ghost btn-small">刷新</button>
+          </div>
+          <div class="panel panel-flush">
+            <table class="table" id="history-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>服务</th>
+                  <th class="col-branch">分支</th>
+                  <th class="col-actor">触发 / 操作人</th>
+                  <th>状态</th>
+                  <th>Commit</th>
+                  <th>耗时</th>
+                  <th>错误摘要</th>
+                </tr>
+              </thead>
+              <tbody id="history-body">
+                <tr><td colspan="8" class="empty-hint">正在加载…</td></tr>
+              </tbody>
+            </table>
+            <div class="table-foot" id="history-foot" hidden>
+              <span id="history-count"></span>
+              <button type="button" id="history-more" class="btn btn-ghost btn-small" hidden>加载更多</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 版本与回滚：一行一个历史版本，先选服务再看版本 -->
+        <section class="pane" id="pane-releases">
+          <div class="page-head">
+            <div class="page-title">
+              <h1>版本与回滚</h1>
+              <p>各服务线上当前版本与历史成功版本；产物还在的版本可直接回滚</p>
+            </div>
+          </div>
+          <div class="toolbar">
+            <select id="rel-service-filter" class="select select-small">
+              <option value="">全部服务</option>
+            </select>
+            <button type="button" id="rel-only-available" class="chip-toggle" title="只看产物还在、可回滚的版本">可回滚</button>
+            <button type="button" id="rel-only-gone" class="chip-toggle" title="只看产物已按保留策略清理的版本">已清理</button>
+            <span class="muted" id="rel-count"></span>
+            <span class="toolbar-spacer"></span>
+            <button type="button" id="refresh-releases" class="btn btn-ghost btn-small">刷新</button>
+          </div>
+          <div class="panel panel-flush">
+            <table class="table table-releases">
+              <thead>
+                <tr>
+                  <th class="col-service">服务</th>
+                  <th>版本产物</th>
+                  <th class="col-commit">提交</th>
+                  <th class="col-time">发布时间</th>
+                  <th class="col-state">状态</th>
+                  <th class="col-act">操作</th>
+                </tr>
+              </thead>
+              <tbody id="releases-groups">
+                <tr><td colspan="6" class="empty-hint">正在加载…</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted panel-note" id="releases-note"></p>
+        </section>
+      </main>
+    </div>
+  </div>
 
   <!-- 发布原因弹窗 -->
   <div class="modal-mask" id="reason-modal" hidden>
@@ -393,14 +491,14 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <!-- 批量发布：勾选卡片后从底部浮出，逐个排进队列 -->
+  <!-- 批量发布：勾选服务行后从底部浮出，逐个排进队列 -->
   <div class="bulk-bar" id="bulk-bar" hidden role="region" aria-label="批量发布">
     <span class="bulk-count" id="bulk-count">已选 0 个</span>
     <button type="button" class="btn btn-ghost btn-small" id="bulk-clear">清空</button>
     <button type="button" class="btn btn-primary btn-small" id="bulk-deploy">逐个发布</button>
   </div>
 
-  <!-- 版本列表 / 回滚 -->
+  <!-- 版本列表 / 回滚（服务行内「版本」打开的弹窗） -->
   <div class="modal-mask" id="releases-modal" hidden>
     <div class="modal modal-wide">
       <h3 id="releases-title">历史版本</h3>
@@ -440,7 +538,7 @@
     </div>
   </div>
 
-  <!-- 指标：近 7 天成功率与耗时，点概览条「7 日成功率」打开 -->
+  <!-- 指标：近 7 天成功率与耗时，点 KPI 条「7 日成功率」打开 -->
   <div class="modal-mask" id="metrics-modal" hidden>
     <div class="modal modal-wide">
       <h3 id="metrics-title">近 7 天发布指标</h3>

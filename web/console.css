@@ -1,0 +1,388 @@
+/* ====================================================================
+   控制台 v0.5：左侧导航 + 列表式内容区
+   只放「壳、面板、表格、工具栏、KPI」这些结构性样式；
+   弹窗、抽屉、日志面板沿用 style.css 既有定义。
+   ==================================================================== */
+
+/* ---------- 壳 ---------- */
+.app-shell {
+  display: flex;
+  align-items: stretch;
+  min-height: 100vh;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 0 0 216px;
+  width: 216px;
+  height: 100vh;
+  padding: 14px 10px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  z-index: 21;
+}
+
+.sb-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.nav-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-side .tab-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: #374151;
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-side .tab-link:hover { background: #f3f4f6; }
+
+.nav-side .tab-link.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.sb-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.app-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0; /* 表格内部滚动而不是把壳撑宽 */
+}
+
+/* 顶栏只放状态与身份，品牌在侧栏 */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-16);
+  min-height: 52px;
+  padding: 0 var(--sp-16);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-left { display: flex; align-items: center; gap: var(--sp-12); min-width: 0; }
+
+.container {
+  max-width: none;
+  margin: 0;
+  padding: 18px 22px 48px;
+}
+
+/* ---------- 页头与工具栏 ---------- */
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-16);
+  margin-bottom: 14px;
+}
+
+.page-title h1 {
+  margin: 0 0 3px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.page-title p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.page-actions { display: flex; align-items: center; gap: var(--sp-8); flex: 0 0 auto; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.toolbar-spacer { flex: 1 1 auto; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.toolbar .input-small,
+.toolbar .select-small { height: 30px; }
+
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.link-btn:hover { text-decoration: underline; }
+
+/* ---------- 面板 ---------- */
+.panel {
+  margin-bottom: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.panel-flush { padding: 0; }
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-head h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.panel-head .muted { font-size: var(--fs-xs); }
+
+.panel-note { margin: 8px 2px 0; font-size: var(--fs-xs); }
+
+.panel-active { border-color: var(--border-strong); }
+
+/* ---------- KPI 条：紧凑瓦片，数字是主信息 ---------- */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.kpis .ov-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.kpis .ov-item:hover { border-color: var(--border-strong); background: #fcfcfd; }
+
+.kpis .ov-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  order: 2;
+}
+
+.kpis .ov-num {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  order: 1;
+}
+
+.kpis .ov-item--behind.is-hot .ov-num { color: #b45309; }
+.kpis .ov-item--unhealthy.is-hot .ov-num { color: var(--failed); }
+.kpis .ov-item--fail.is-hot .ov-num { color: var(--failed); }
+.kpis .ov-item.is-on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; }
+
+/* ---------- 表格：统一行高、表头、行内动作 ---------- */
+.table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-sm);
+  table-layout: auto;
+}
+
+.table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 12px;
+  background: #fafbfc;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #6b7280;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.table td {
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid #f1f2f5;
+  vertical-align: middle;
+}
+
+.table tbody tr:last-child td { border-bottom: 0; }
+.table tbody tr:hover { background: #f9fafb; }
+.table .muted { color: var(--text-muted); }
+
+.table .col-pick { width: 34px; }
+.table .col-act { width: 1%; white-space: nowrap; text-align: right; }
+.table .col-type { width: 76px; }
+.table .col-squares { width: 112px; }
+.table .col-branch,
+.table .col-actor { white-space: nowrap; }
+.table .col-commit { width: 92px; }
+.table .col-time { width: 132px; }
+.table .col-state { width: 108px; }
+.table .col-service { width: 168px; }
+
+/* 服务行 */
+.svc-name { display: block; font-weight: 600; color: var(--text); }
+.svc-desc {
+  display: block;
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.svc-type { display: flex; gap: 4px; }
+.svc-health { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.svc-health .health-dot { position: static; }
+.svc-acts { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.svc-acts .btn { height: 26px; padding: 0 10px; font-size: var(--fs-xs); }
+.svc-row:hover .svc-acts .btn-ghost { border-color: var(--border-strong); }
+
+/* 配置展开行：整行铺开，等宽 YAML */
+.cfg-row > td {
+  height: auto;
+  padding: 0;
+  background: #fbfcfd;
+  border-bottom: 1px solid var(--border);
+}
+.cfg-box {
+  max-height: 360px;
+  overflow: auto;
+  padding: 12px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: #1f2937;
+  white-space: pre-wrap;
+}
+
+/* 分组标题行 */
+.group-row > td {
+  height: auto;
+  padding: 8px 12px;
+  background: #f7f8fa;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+/* 空态：表格内的空态不要撑出巨大空白 */
+.table .empty-hint {
+  height: auto;
+  padding: 22px 12px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+}
+
+/* 胶囊与提交号：表格里更小一档 */
+.table .badge { font-size: 11.5px; padding: 1px 8px; }
+.table .commit { font-size: 12px; }
+.table .chip { font-size: 11.5px; }
+
+/* ---------- 响应式：窄屏收成顶部导航 ---------- */
+@media (max-width: 1080px) {
+  .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 900px) {
+  .app-shell { display: block; }
+  .sidebar {
+    position: static;
+    width: auto;
+    height: auto;
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .sb-brand { padding: 0 8px 0 0; border-bottom: 0; flex: 0 0 auto; }
+  .nav-side { flex-direction: row; gap: 4px; flex: 1 1 auto; }
+  .nav-side .tab-link { white-space: nowrap; padding: 6px 10px; }
+  .sb-foot {
+    margin-top: 0;
+    padding: 0;
+    border-top: 0;
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+  }
+  .container { padding: 14px 12px 40px; }
+  .page-head { flex-direction: column; align-items: stretch; gap: 8px; }
+  .table .col-type,
+  .table .col-squares,
+  .table .col-branch,
+  .table .col-actor,
+  .table .col-commit { display: none; }
+  .svc-desc { max-width: 160px; }
+  .table td, .table th { padding: 0 8px; }
+}

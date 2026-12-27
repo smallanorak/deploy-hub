@@ -82,8 +82,12 @@
     warnSig: "",           // 磁盘/内存提示签名：没变就不重绘顶栏横幅
     historyLoading: false,
     currentTab: "overview", // 当前分区：overview / projects / runs / releases
-    releasesLoaded: false, // 构建结果是否已拉取过
-    releases: null          // 各服务历史成功版本缓存：{ name: releases[] }
+    releasesLoaded: false, // 版本与回滚是否已拉取过
+    releases: null,         // 各服务历史成功版本缓存：{ name: releases[] }
+    historyList: [],        // 最近一次拉到的记录（总览「最近发布」直接复用，不额外请求）
+    relService: "",         // 版本视图的服务筛选
+    relOnlyAvailable: false,// 只看可回滚
+    relOnlyGone: false      // 只看产物已清理
   };
 
   var ROLE_ORDER = { viewer: 1, operator: 2, admin: 3 };
@@ -178,7 +182,19 @@
     serviceCount: $("service-count"),
     addService: $("add-service"),
     refreshServices: $("refresh-services"),
+    projOnlyBehind: $("proj-only-behind"),
+    projOnlyUnhealthy: $("proj-only-unhealthy"),
     overview: $("overview"),
+    ovAttention: $("ov-attention"),
+    ovAttentionNote: $("ov-attention-note"),
+    ovRecent: $("ov-recent"),
+    ovAllServices: $("ov-all-services"),
+    ovAllRuns: $("ov-all-runs"),
+    relServiceFilter: $("rel-service-filter"),
+    relOnlyAvailable: $("rel-only-available"),
+    relOnlyGone: $("rel-only-gone"),
+    relCount: $("rel-count"),
+    releasesNote: $("releases-note"),
     ovTotal: $("ov-total"),
     ovTotalNum: $("ov-total-num"),
     ovBehind: $("ov-behind"),
@@ -872,8 +888,12 @@
       renderServices();
       renderBulkBar();
       renderFilter();
+      // 服务列表可能比概览后到：概览里的「异常」数与「需要处理」表依赖它，
+      // 这里补一次重绘，避免出现「异常 0」但下表列着一堆健康异常的矛盾画面
+      if (state.summary) renderOverview();
     } catch (e) {
-      els.servicesGrid.innerHTML = '<p class="empty-hint">加载失败：' + esc(e.message) + "</p>";
+      els.servicesGrid.innerHTML =
+        '<tr><td colspan="9" class="empty-hint">加载失败：' + esc(e.message) + "</td></tr>";
     }
   }
 
@@ -912,7 +932,7 @@
   // ---------- 构建结果（按服务分组的线上版本与历史成功版本） ----------
   async function loadReleases() {
     if (!els.releasesGroups) return;
-    els.releasesGroups.innerHTML = '<p class="empty-hint">正在加载…</p>';
+    els.releasesGroups.innerHTML = '<tr><td colspan="6" class="empty-hint">正在加载…</td></tr>';
     try {
       var names = state.services.map(function (s) { return s.name; });
       var results = await Promise.all(names.map(function (n) {
@@ -925,54 +945,114 @@
       state.releasesLoaded = true;
       renderReleases();
     } catch (e) {
-      els.releasesGroups.innerHTML = '<p class="empty-hint">加载失败：' + esc(e.message) + "</p>";
+      els.releasesGroups.innerHTML =
+        '<tr><td colspan="6" class="empty-hint">加载失败：' + esc(e.message) + "</td></tr>";
     }
   }
 
   function renderReleases() {
     if (!els.releasesGroups) return;
-    if (!state.releases) { els.releasesGroups.innerHTML = '<p class="empty-hint">暂无数据</p>'; return; }
+    if (!state.releases) {
+      els.releasesGroups.innerHTML = '<tr><td colspan="6" class="empty-hint">暂无数据</td></tr>';
+      return;
+    }
+    fillRelServiceFilter();
+    syncRelChips();
+
     var names = state.services.map(function (s) { return s.name; });
-    var html = names.map(function (n) {
+    var rows = [];
+    var notes = [];
+    names.forEach(function (n) {
+      if (state.relService && state.relService !== n) return;
       var d = state.releases[n];
-      if (!d) return '<div class="rel-group"><h3>' + esc(n) + '</h3><p class="empty-hint">版本信息加载失败</p></div>';
+      if (!d) {
+        notes.push(n + " 版本信息读取失败");
+        return;
+      }
       if (!d.rollback_supported) {
-        return '<div class="rel-group"><h3>' + esc(n) + "</h3><p class=\"empty-hint\">" +
-          esc(d.deploy_type || "该类型") + " 暂不支持回滚（仅 jar / static / docker）</p></div>";
+        notes.push(n + "：" + (d.deploy_type || "该类型") + " 暂不支持回滚（仅 jar / static / docker）");
+        return;
       }
       var items = d.releases || [];
-      if (!items.length) {
-        return '<div class="rel-group"><h3>' + esc(n) + '</h3><p class="empty-hint">尚无成功发布版本</p></div>';
-      }
-      var cur = items.find(function (r) { return r.is_current; }) || items[0];
-      var curCard =
-        '<div class="rel-current">当前版本 <code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
-        (cur.mode === "rollback" ? ' <span class="tag-auto">回滚产物</span>' : "") +
-        ' <span class="muted">' + esc(fmtTime(cur.started_at)) + "</span></div>";
-      var rows = items.map(function (r) {
+      if (!items.length) return;
+      // 当前版本置顶，其余按发布时间倒序
+      var sorted = items.slice().sort(function (a, b) {
+        if (a.is_current !== b.is_current) return a.is_current ? -1 : 1;
+        return String(b.started_at || "").localeCompare(String(a.started_at || ""));
+      });
+      sorted.forEach(function (r) {
         var gone = r.available === false;
-        var disabled = r.is_current || gone || !canDo("operator");
-        var tags = (r.is_current ? '<span class="tag-cur">当前线上</span>' : "") +
-          (r.mode === "rollback" ? '<span class="tag-auto">回滚产物</span>' : "") +
-          (gone ? '<span class="tag-warn">产物已清理</span>' : "");
-        var btn = gone
-          ? '<button type="button" class="btn btn-ghost btn-small" disabled title="产物已按保留策略清理，不可回滚">已清理</button>'
-          : '<button type="button" class="btn btn-ghost btn-small" data-rollback="' + esc(n) +
-            '" data-id="' + esc(r.id) + '"' + (disabled ? " disabled" : "") + ">回滚</button>";
-        return '<div class="release-row' + (gone ? " release-row--gone" : "") + '">' +
-          '<div class="release-main"><code class="commit">' + esc(shortCommit(r.commit)) + "</code>" +
-          '<span class="muted">' + esc(fmtTime(r.started_at)) + "</span>" + tags + "</div>" +
-          '<div class="release-side"><code class="chip">' + esc(r.artifact || "—") + "</code>" + btn + "</div></div>";
-      }).join("");
-      return '<div class="rel-group"><h3>' + esc(n) + "</h3>" + curCard + rows + "</div>";
+        if (state.relOnlyAvailable && gone) return;
+        if (state.relOnlyGone && !gone) return;
+        rows.push({ svc: n, rel: r, gone: gone });
+      });
+    });
+
+    if (els.relCount) {
+      els.relCount.textContent = rows.length ? rows.length + " 个版本" : "";
+    }
+    if (els.releasesNote) {
+      els.releasesNote.textContent = notes.length ? notes.join("；") : "";
+    }
+
+    if (!rows.length) {
+      els.releasesGroups.innerHTML = '<tr><td colspan="6" class="empty-hint">' +
+        (state.relOnlyAvailable || state.relOnlyGone
+          ? "当前筛选下没有版本，再点一次筛选条件可取消"
+          : "还没有成功发布版本") + "</td></tr>";
+      return;
+    }
+
+    els.releasesGroups.innerHTML = rows.map(function (item) {
+      var r = item.rel;
+      var gone = item.gone;
+      var disabled = r.is_current || gone || !canDo("operator");
+      var stateHtml = r.is_current
+        ? '<span class="badge st-success"><i class="st-dot"></i>当前线上</span>'
+        : (gone ? '<span class="tag-warn">产物已清理</span>' : '<span class="badge st-pending">可回滚</span>');
+      var modeTag = r.mode === "rollback" ? ' <span class="tag-auto">回滚产物</span>' : "";
+      var btn = gone
+        ? '<button type="button" class="btn btn-ghost btn-small" disabled title="产物已按保留策略清理，不可回滚">已清理</button>'
+        : '<button type="button" class="btn btn-ghost btn-small" data-rollback="' + esc(item.svc) +
+          '" data-id="' + esc(r.id) + '"' + (disabled ? " disabled" : "") + ">回滚</button>";
+      return '<tr class="' + (gone ? "rel-row--gone" : "") + '">' +
+        '<td class="col-service"><span class="svc-name">' + esc(item.svc) + "</span></td>" +
+        '<td><code class="chip">' + esc(r.artifact || "—") + "</code></td>" +
+        '<td class="col-commit"><code class="commit">' + esc(shortCommit(r.commit)) + "</code>" + modeTag + "</td>" +
+        '<td class="col-time muted">' + esc(fmtTime(r.started_at)) + "</td>" +
+        '<td class="col-state">' + stateHtml + "</td>" +
+        '<td class="col-act">' + btn + "</td></tr>";
     }).join("");
-    els.releasesGroups.innerHTML = html || '<p class="empty-hint">暂无成功发布版本</p>';
-    // 回滚按钮事件委托
+
     els.releasesGroups.querySelectorAll("[data-rollback]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         rollbackTo(btn.dataset.rollback, btn.dataset.id);
       });
     });
+  }
+
+  function fillRelServiceFilter() {
+    if (!els.relServiceFilter) return;
+    var cur = state.relService;
+    els.relServiceFilter.innerHTML = '<option value="">全部服务</option>';
+    state.services.forEach(function (s) {
+      var opt = document.createElement("option");
+      opt.value = s.name;
+      opt.textContent = s.name;
+      els.relServiceFilter.appendChild(opt);
+    });
+    els.relServiceFilter.value = cur || "";
+  }
+
+  function syncRelChips() {
+    if (els.relOnlyAvailable) {
+      els.relOnlyAvailable.classList.toggle("is-on", state.relOnlyAvailable);
+      els.relOnlyAvailable.setAttribute("aria-pressed", state.relOnlyAvailable ? "true" : "false");
+    }
+    if (els.relOnlyGone) {
+      els.relOnlyGone.classList.toggle("is-on", state.relOnlyGone);
+      els.relOnlyGone.setAttribute("aria-pressed", state.relOnlyGone ? "true" : "false");
+    }
   }
 
   // ---------- Tab 分区切换 ----------
@@ -981,13 +1061,20 @@
     if (panes.indexOf(name) < 0) name = "overview";
     state.currentTab = name;
     Array.prototype.forEach.call(document.querySelectorAll("#tabs .tab-link"), function (b) {
-      b.classList.toggle("active", b.dataset.tab === name);
+      var on = b.dataset.tab === name;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
     });
     panes.forEach(function (p) {
       var el = document.getElementById("pane-" + p);
       if (el) el.classList.toggle("active", p === name);
     });
     if (name === "releases" && !state.releasesLoaded) loadReleases();
+    if (name === "overview") {
+      renderOverview();
+      renderRecentRuns();
+    }
+    window.scrollTo({ top: 0, behavior: "auto" });
   }
 
   function openMetrics() {
@@ -1056,6 +1143,7 @@
     items.push({
       label: "打开发布历史", hint: "跳到历史表并聚焦搜索框",
       run: function () {
+        switchTab("runs");
         var sec = document.getElementById("history-section");
         if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
         if (els.historyQ) els.historyQ.focus();
@@ -1071,12 +1159,14 @@
   }
 
   function jumpToService(name) {
-    var card = document.querySelector('#services-grid .card[data-svc="' + name + '"]');
-    if (!card) { toast("当前筛选下看不到 " + name, "error"); return; }
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
-    card.classList.remove("card-flash");
-    void card.offsetWidth;  // 重启动画
-    card.classList.add("card-flash");
+    switchTab("projects");
+    var row = document.querySelector('#services-grid tr[data-svc="' + name + '"]');
+    if (!row) { toast("当前筛选下看不到 " + name + "，已清空筛选", "error"); state.serviceFilter = ""; if (els.serviceQ) els.serviceQ.value = ""; renderServices(); row = document.querySelector('#services-grid tr[data-svc="' + name + '"]'); }
+    if (!row) return;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.classList.remove("card-flash");
+    void row.offsetWidth;  // 重启动画
+    row.classList.add("card-flash");
   }
 
   function renderCmdk(q) {
@@ -1151,6 +1241,103 @@
     els.ovUnhealthy.classList.toggle("is-hot", unhealthy > 0);
     els.ovFail.classList.toggle("is-hot", (c.failures_24h || 0) > 0);
     els.ovRefresh.textContent = "更新于 " + fmtRelative(state.summary.generated_at);
+    renderAttention();
+    renderRecentRuns();
+  }
+
+  // 「需要处理」：把「该动手」的服务按 异常 > 落后 > 上次失败 排序，最多 12 行
+  function attentionOf(svc) {
+    var h = svc.health && svc.health.state;
+    var info = syncOf(svc.name);
+    if (h === "degraded") {
+      return { rank: 1, text: "健康异常" + (svc.health.detail ? " · " + svc.health.detail : "") };
+    }
+    if (svc.active) {
+      return { rank: 2, text: svc.active.status === "queued" ? "排队中" : "正在发布" };
+    }
+    if (info && info.state === "behind") {
+      return { rank: 3, text: info.behind == null ? "有新提交" : "落后 " + info.behind + " 个提交" };
+    }
+    if (svc.last_deploy && svc.last_deploy.status === "failed") {
+      return { rank: 4, text: "上次发布失败" };
+    }
+    return null;
+  }
+
+  function renderAttention() {
+    if (!els.ovAttention) return;
+    if (!state.services.length) {
+      els.ovAttention.innerHTML = '<tr><td colspan="5" class="empty-hint">正在加载…</td></tr>';
+      if (els.ovAttentionNote) els.ovAttentionNote.textContent = "";
+      return;
+    }
+    var rows = [];
+    state.services.forEach(function (svc) {
+      if (svc.archived || svc.enabled === false) return;
+      var a = attentionOf(svc);
+      if (a) rows.push({ svc: svc, rank: a.rank, text: a.text });
+    });
+    rows.sort(function (x, y) { return x.rank - y.rank || x.svc.name.localeCompare(y.svc.name); });
+    if (els.ovAttentionNote) {
+      els.ovAttentionNote.textContent = rows.length ? "共 " + rows.length + " 项" : "";
+    }
+    if (!rows.length) {
+      els.ovAttention.innerHTML =
+        '<tr><td colspan="5" class="empty-hint">所有服务健康且与远端一致，没有待处理的项</td></tr>';
+      return;
+    }
+    els.ovAttention.innerHTML = rows.slice(0, 12).map(function (r) {
+      var svc = r.svc;
+      var cur = svc.current;
+      var last = svc.last_deploy;
+      var curHtml = cur
+        ? '<code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
+          ' <span class="muted">' + esc(fmtRelative(cur.finished_at)) + "</span>"
+        : '<span class="muted">—</span>';
+      var lastHtml = last
+        ? statusBadge(last.status) + ' <span class="muted">' + esc(fmtRelative(last.finished_at)) + "</span>"
+        : '<span class="muted">尚未发布</span>';
+      var act = (canDo("operator") && !svc.archived)
+        ? '<button type="button" class="btn btn-ghost btn-small" data-attn-deploy="' + esc(svc.name) + '">发布</button>'
+        : "";
+      return '<tr class="attn-row" data-svc="' + esc(svc.name) + '">' +
+        '<td><span class="svc-name">' + esc(svc.name) + "</span></td>" +
+        '<td>' + esc(r.text) + "</td>" +
+        "<td>" + curHtml + "</td>" +
+        "<td>" + lastHtml + "</td>" +
+        '<td class="col-act">' + act + "</td></tr>";
+    }).join("");
+
+    els.ovAttention.querySelectorAll("[data-attn-deploy]").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var svc = state.services.filter(function (s) { return s.name === btn.dataset.attnDeploy; })[0];
+        if (svc) openReasonModal(svc);
+      });
+    });
+    els.ovAttention.querySelectorAll(".attn-row").forEach(function (tr) {
+      tr.addEventListener("click", function () { jumpToService(tr.dataset.svc); });
+    });
+  }
+
+  function renderRecentRuns() {
+    if (!els.ovRecent) return;
+    var list = (state.historyList || []).slice(0, 8);
+    if (!list.length) {
+      els.ovRecent.innerHTML = '<tr><td colspan="5" class="empty-hint">还没有发布记录</td></tr>';
+      return;
+    }
+    els.ovRecent.innerHTML = list.map(function (d) {
+      return '<tr class="recent-row" data-id="' + esc(d.id) + '">' +
+        '<td class="muted">' + esc(fmtTime(d.started_at || d.queued_at)) + "</td>" +
+        "<td>" + esc(d.service_name) + "</td>" +
+        "<td>" + statusBadge(d.status) + "</td>" +
+        '<td><code class="commit">' + esc(shortCommit(d.commit)) + "</code></td>" +
+        '<td class="muted">' + esc(fmtDuration(d.duration_ms)) + "</td></tr>";
+    }).join("");
+    els.ovRecent.querySelectorAll(".recent-row").forEach(function (tr) {
+      tr.addEventListener("click", function () { openDetail(tr.dataset.id); });
+    });
   }
 
   function renderFilter() {
@@ -1170,13 +1357,10 @@
     if (!all.length) {
       if (els.serviceCount) els.serviceCount.textContent = "";
       els.servicesGrid.innerHTML =
-        '<div class="empty">' +
-          '<div class="empty-icon">＋</div>' +
-          "<strong>还没有配置任何服务</strong>" +
-          "<span>点右上角「新增服务」，粘贴一条 YAML 即可热生效</span>" +
-        "</div>";
+        '<tr><td colspan="9" class="empty-hint">还没有配置任何服务，点右上角「新增服务」粘贴一条 YAML 即可热生效</td></tr>';
       return;
     }
+    syncFilterChips();
 
     var kw = (state.serviceFilter || "").trim().toLowerCase();
     var list = all.filter(function (svc) {
@@ -1201,20 +1385,19 @@
     els.servicesGrid.innerHTML = "";
     if (!list.length) {
       els.servicesGrid.innerHTML = state.onlyBehind
-        ? '<p class="empty-hint">所有服务都跟远端一致，没有待发布的提交。点概览条「有更新」可取消筛选。</p>'
+        ? '<tr><td colspan="9" class="empty-hint">所有服务都跟远端一致，没有待发布的提交。再点一次「有更新」可取消筛选。</td></tr>'
         : state.onlyUnhealthy
-          ? '<p class="empty-hint">当前没有健康探测异常的服务。点概览条「异常」可取消筛选。</p>'
-          : '<p class="empty-hint">没有匹配「' + esc(kw) + "」的服务，换个关键字或清空过滤再看看</p>";
+          ? '<tr><td colspan="9" class="empty-hint">当前没有健康探测异常的服务。再点一次「异常」可取消筛选。</td></tr>'
+          : '<tr><td colspan="9" class="empty-hint">没有匹配「' + esc(kw) + '」的服务，换个关键字或清空过滤再看看</td></tr>';
       return;
     }
 
-    // 只有配置里真的写了 group 才分组；否则保持原来的平铺，不引入空标题
+    // 只有配置里真的写了 group 才分组；否则平铺，不引入空标题
     var hasGroup = all.some(function (svc) { return (svc.group || "").trim(); });
     if (!hasGroup) {
-      list.forEach(function (svc) { els.servicesGrid.appendChild(buildServiceCard(svc)); });
+      list.forEach(function (svc) { appendServiceRow(svc); });
       return;
     }
-
     var order = [];
     var buckets = {};
     list.forEach(function (svc) {
@@ -1223,13 +1406,30 @@
       buckets[g].push(svc);
     });
     order.forEach(function (g) {
-      var head = document.createElement("div");
-      head.className = "group-head";
-      head.innerHTML = "<h3>" + esc(g) + '</h3><span class="muted">' +
-        buckets[g].length + " 个服务</span>";
+      var head = document.createElement("tr");
+      head.className = "group-row";
+      head.innerHTML = '<td colspan="9">' + esc(g) + " · " + buckets[g].length + " 个服务</td>";
       els.servicesGrid.appendChild(head);
-      buckets[g].forEach(function (svc) { els.servicesGrid.appendChild(buildServiceCard(svc)); });
+      buckets[g].forEach(function (svc) { appendServiceRow(svc); });
     });
+  }
+
+  // 行 + 常驻的配置展开行一起插入，展开时插在自己下面，不打断表格结构
+  function appendServiceRow(svc) {
+    var tr = serviceRow(svc);
+    els.servicesGrid.appendChild(tr);
+    if (tr._cfgRow) els.servicesGrid.appendChild(tr._cfgRow);
+  }
+
+  function syncFilterChips() {
+    if (els.projOnlyBehind) {
+      els.projOnlyBehind.classList.toggle("is-on", state.onlyBehind);
+      els.projOnlyBehind.setAttribute("aria-pressed", state.onlyBehind ? "true" : "false");
+    }
+    if (els.projOnlyUnhealthy) {
+      els.projOnlyUnhealthy.classList.toggle("is-on", state.onlyUnhealthy);
+      els.projOnlyUnhealthy.setAttribute("aria-pressed", state.onlyUnhealthy ? "true" : "false");
+    }
   }
 
   function serviceMatches(svc, kw) {
@@ -1238,167 +1438,149 @@
     return hay.indexOf(kw) >= 0;
   }
 
-  function buildServiceCard(svc) {
+  // 一行一个服务：字段即列，行尾动作。窄屏由 CSS 隐去次要列。
+  function serviceRow(svc) {
     var archived = !!svc.archived;
-    var card = document.createElement("div");
-    card.className = "card" + ((svc.enabled === false || archived) ? " disabled" : "");
-    card.dataset.svc = svc.name;
+    var tr = document.createElement("tr");
+    tr.className = "svc-row" + ((svc.enabled === false || archived) ? " svc-row--off" : "");
+    tr.dataset.svc = svc.name;
 
     var last = svc.last_deploy;
-    // 本次耗时和同服务近 5 次中位数比：明显偏慢时标出来，不用自己去翻历史
     var durHtml = "";
     if (last && last.duration_ms) {
       var typical = svc.typical_ms;
       var slow = typical && last.duration_ms > typical * 1.8 && last.duration_ms - typical > 3000;
       durHtml = ' <span class="muted' + (slow ? " dur-slow" : "") + '"' +
         (typical ? ' title="近 5 次成功发布的中位数 ' + esc(fmtDuration(typical)) + '"' : "") +
-        ">" + esc(fmtDuration(last.duration_ms)) +
-        (typical ? "（通常 " + esc(fmtDuration(typical)) + "）" : "") + "</span>";
+        ">" + esc(fmtDuration(last.duration_ms)) + "</span>";
     }
     var lastHtml = last
       ? statusBadge(last.status) +
-        '<span class="muted" title="' + esc(fmtTime(last.finished_at)) + '">' +
+        ' <span class="muted" title="' + esc(fmtTime(last.finished_at)) + '">' +
         esc(fmtRelative(last.finished_at)) + "</span>" + durHtml
       : '<span class="muted">尚未发布</span>';
 
-    // 线上当前版本：最近一次成功发布（含回滚），失败的发布不影响线上
     var cur = svc.current;
     var curHtml = cur
-      ? '<div class="card-current" title="' + esc(fmtTime(cur.finished_at)) + '">当前 ' +
-        '<code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
+      ? '<code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
         (cur.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "") +
-        ' <span class="muted">· ' + esc(fmtRelative(cur.finished_at)) + "</span></div>"
-      : '<div class="card-current muted">当前版本未知</div>';
+        ' <span class="muted" title="' + esc(fmtTime(cur.finished_at)) + '">' +
+        esc(fmtRelative(cur.finished_at)) + "</span>"
+      : '<span class="muted">未知</span>';
 
-    if (last && last.status) card.className += " card--" + last.status;
-
-    // 排队 / 进行中：卡片上直接给出状态与是谁触发的，不用点进去看
     var act = svc.active;
-    var actHtml = "";
-    if (act) {
-      card.className += " card--" + act.status;
-      actHtml = '<div class="card-active card-active--' + esc(act.status) + '">' +
-        '<i class="st-dot"></i>' +
-        (act.status === "queued" ? "排队中" : "正在发布") +
-        (act.actor ? ' <span class="muted">· ' + esc(act.actor) + "</span>" : "") +
-        "</div>";
+    var syncHtml = "";
+    var info = syncOf(svc.name);
+    if (archived) {
+      syncHtml = '<span class="muted">—</span>';
+    } else if (act) {
+      syncHtml = '<span class="sync-tag sync-tag--running"><i class="st-dot"></i>' +
+        (act.status === "queued" ? "排队中" : "发布中") + "</span>";
+    } else if (info && info.state === "behind") {
+      var n = info.behind;
+      syncHtml = '<button type="button" class="sync-tag sync-tag--behind btn-inline"' +
+        ' title="远端 ' + esc(shortCommit(info.head)) + "，当前线上 " + esc(shortCommit(info.last_commit)) +
+        '；点一下打开发布弹窗">' +
+        (n == null ? "有新提交" : "落后 " + esc(n) + " 个提交") + "</button>";
+    } else if (info && info.state === "unknown") {
+      syncHtml = '<span class="sync-tag sync-tag--unknown" title="' + esc(info.reason || "读不到远端") + '">远端不可读</span>';
+    } else if (last && last.status === "failed") {
+      syncHtml = '<span class="sync-tag sync-tag--failed" title="最近一次发布失败，点开记录看原因">上次失败</span>';
+    } else if (info && info.state === "current") {
+      syncHtml = '<span class="sync-tag sync-tag--current">已最新</span>';
+    } else if (info && info.state === "first") {
+      syncHtml = '<span class="sync-tag sync-tag--unknown" title="还没有成功发布记录">未发布</span>';
     }
-
-    var autoTag = (svc.webhook && svc.webhook.enabled)
-      ? '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>'
-      : "";
+    if (!syncHtml) syncHtml = '<span class="muted">—</span>';
 
     var h = svc.health || {};
     var hLabel = { healthy: "在线", degraded: "异常", unknown: "未知", archived: "归档" }[h.state] || "未知";
     var hTitle = esc(h.state ? (hLabel + " · " + (h.detail || "")) : "未探测") +
       (h.checked_at ? " · " + esc(fmtRelative(h.checked_at)) : "");
     var healthHtml = archived
-      ? '<span class="tag-auto tag-archive" title="该条目已归档，不走平台部署与健康探测">归档·不发布</span>'
-      : '<span class="health-dot health--' + esc(h.state || "unknown") +
-        '" title="' + hTitle + '" role="img" aria-label="健康状态：' + hLabel + '"></span>';
-    // 重构建服务（weight>1）占多个并发额度，标出来避免"为什么它不能和其它构建同时跑"的疑问
-    var weightTag = (svc.weight && svc.weight > 1)
-      ? '<span class="tag-auto" title="占 ' + esc(svc.weight) + ' 个并发额度，同一时间只跑一个">重构建</span>'
-      : "";
+      ? '<span class="tag-auto tag-archive" title="该条目已归档，不走平台部署与健康探测">归档</span>'
+      : '<span class="health-dot health--' + esc(h.state || "unknown") + '" title="' + hTitle +
+        '" role="img" aria-label="健康状态：' + hLabel + '"></span>' +
+        '<span class="muted">' + esc(hLabel) + "</span>";
 
-    var actionsHtml = "";
-    if (canDo("operator") && !archived) {
-      actionsHtml += '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>';
+    var tags = "";
+    if (svc.webhook && svc.webhook.enabled) {
+      tags += '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>';
     }
-    var moreHtml = "";
-    if (canDo("operator")) {
-      moreHtml += '<button type="button" class="btn btn-ghost btn-small btn-versions" data-name="' + esc(svc.name) + '">版本</button>';
-    }
-    if (canDo("admin")) {
-      moreHtml += '<button type="button" class="btn btn-ghost btn-small btn-config" data-name="' + esc(svc.name) + '">配置</button>';
-      moreHtml += '<button type="button" class="btn btn-ghost btn-small btn-edit" data-name="' + esc(svc.name) + '">编辑</button>';
-    }
-    if (moreHtml) {
-      actionsHtml += '<details class="more-menu"><summary class="btn btn-ghost btn-small">更多</summary>' +
-        '<div class="more-list">' + moreHtml + "</div></details>";
-    }
-    if (!actionsHtml) {
-      actionsHtml = '<span class="muted readonly-hint">只读账号</span>';
+    if (svc.weight && svc.weight > 1) {
+      tags += '<span class="tag-auto" title="占 ' + esc(svc.weight) + ' 个并发额度，同一时间只跑一个">重构建</span>';
     }
 
-    // 同步状态：先看「正在发布」，再看与远端的关系，最后才看上次结果。
-    // 顺序按「该不该现在发」排：落后 > 远端不可读 > 上次失败 > 已最新。
-    // 落后 N 个提交可以直接点开弹窗发布（弹窗里已有变更预览）
-    var syncHtml = "";
-    var info = syncOf(svc.name);
-    if (act) {
-      syncHtml = '<span class="sync-tag sync-tag--running"><i class="st-dot"></i>发布中</span>';
-    } else if (info && info.state === "behind") {
-      var n = info.behind;
-      syncHtml = '<button type="button" class="sync-tag sync-tag--behind btn-inline"' +
-        ' title="远端 ' + esc(shortCommit(info.head)) + '，当前线上 ' + esc(shortCommit(info.last_commit)) +
-        '；点一下打开发布弹窗">' +
-        (n == null ? "有新提交" : "落后 " + esc(n) + " 个提交") + "</button>";
-    } else if (info && info.state === "unknown") {
-      syncHtml = '<span class="sync-tag sync-tag--unknown" title="' + esc(info.reason || "读不到远端") + '">远端不可读</span>';
-    } else if (last && last.status === "failed") {
-      syncHtml = '<span class="sync-tag sync-tag--failed" title="最近一次发布失败，点开历史看原因">上次失败</span>';
-    } else if (info && info.state === "current") {
-      syncHtml = '<span class="sync-tag sync-tag--current" title="与上次成功发布同一提交">已最新</span>';
-    } else if (info && info.state === "first") {
-      syncHtml = '<span class="sync-tag sync-tag--unknown" title="还没有成功发布记录">未发布</span>';
-    }
-
-    // 最近 10 次结果：绿/红/灰小方块，悬停看时间、耗时、commit
     var squaresHtml = "";
     if (svc.recent && svc.recent.length) {
-      var sq = svc.recent.map(function (r) {
+      squaresHtml = '<div class="recent-squares" aria-label="最近发布结果">' + svc.recent.map(function (r) {
         var t = fmtTime(r.at) + " · " + statusText(r.status) +
           (r.duration_ms ? " · " + fmtDuration(r.duration_ms) : "") +
           (r.commit ? " · " + shortCommit(r.commit) : "");
         return '<i class="sq sq--' + esc(r.status) + '" title="' + esc(t) + '"></i>';
-      }).join("");
-      squaresHtml = '<div class="recent-squares" aria-label="最近发布结果">' + sq + "</div>";
+      }).join("") + "</div>";
     }
 
-    card.innerHTML =
-      '<div class="card-head">' +
-        ((canDo("operator") && svc.enabled !== false && !archived)
-          ? '<label class="card-pick" title="勾选后可批量发布">' +
-            '<input type="checkbox" class="card-pick-box" data-name="' + esc(svc.name) + '"' +
-            (state.picked[svc.name] ? " checked" : "") +
-            ' aria-label="选择 ' + esc(svc.name) + ' 用于批量发布"></label>'
-          : "") +
-        '<h3 class="card-title" title="' + esc(svc.name) + '">' + esc(svc.name) + "</h3>" +
-        '<span class="card-badges">' + healthHtml + syncHtml + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
-      "</div>" +
-      '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
-      '<p class="card-facts muted">' +
-        (svc.port != null && svc.port !== 0 ? "端口 " + esc(svc.port) : "静态站点") +
-        " · " + esc(svc.branch || "main") +
-        (svc.keep_count != null ? " · 保留 " + esc(svc.keep_count) + " 份" : "") +
-      "</p>" +
-      actHtml +
-      '<div class="card-versions">' + curHtml +
-        '<div class="card-last">最近发布：' + lastHtml + "</div>" +
-        squaresHtml + "</div>" +
-      '<div class="card-actions">' + actionsHtml + "</div>" +
-      '<div class="card-config" hidden></div>';
+    var pickHtml = (canDo("operator") && svc.enabled !== false && !archived)
+      ? '<input type="checkbox" class="card-pick-box" data-name="' + esc(svc.name) + '"' +
+        (state.picked[svc.name] ? " checked" : "") + ' aria-label="选择 ' + esc(svc.name) + ' 用于批量发布">'
+      : "";
 
-    var deployBtn = card.querySelector(".btn-deploy");
+    var acts = "";
+    if (canDo("operator") && !archived) {
+      acts += '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>';
+    }
+    if (canDo("operator")) {
+      acts += '<button type="button" class="btn btn-ghost btn-versions" data-name="' + esc(svc.name) + '">版本</button>';
+    }
+    if (canDo("admin")) {
+      acts += '<button type="button" class="btn btn-ghost btn-config" data-name="' + esc(svc.name) + '">配置</button>';
+      acts += '<button type="button" class="btn btn-ghost btn-edit" data-name="' + esc(svc.name) + '">编辑</button>';
+    }
+    if (!acts) acts = '<span class="muted readonly-hint">只读</span>';
+
+    tr.innerHTML =
+      '<td class="col-pick">' + pickHtml + "</td>" +
+      '<td><span class="svc-name">' + esc(svc.name) + "</span>" +
+        '<span class="svc-desc" title="' + esc(svc.description || "") + '">' +
+        esc(svc.description || "无描述") + "</span></td>" +
+      '<td class="col-type"><span class="svc-type">' +
+        (archived ? '<span class="tag-auto tag-archive">归档</span>' : typeBadge(svc.deploy_type)) +
+        tags + "</span></td>" +
+      '<td><span class="svc-health">' + healthHtml + "</span></td>" +
+      "<td>" + syncHtml + "</td>" +
+      "<td>" + curHtml + "</td>" +
+      "<td>" + lastHtml + "</td>" +
+      '<td class="col-squares">' + squaresHtml + "</td>" +
+      '<td class="col-act"><span class="svc-acts">' + acts + "</span></td>";
+
+    var cfgRow = document.createElement("tr");
+    cfgRow.className = "cfg-row";
+    cfgRow.hidden = true;
+    cfgRow.innerHTML = '<td colspan="9"><div class="cfg-box"></div></td>';
+
+    var deployBtn = tr.querySelector(".btn-deploy");
     if (deployBtn) deployBtn.addEventListener("click", function () { openReasonModal(svc); });
-    var pickBox = card.querySelector(".card-pick-box");
+    var pickBox = tr.querySelector(".card-pick-box");
     if (pickBox) pickBox.addEventListener("change", function () {
       if (pickBox.checked) state.picked[svc.name] = true;
       else delete state.picked[svc.name];
-      card.classList.toggle("card--picked", pickBox.checked);
+      tr.classList.toggle("svc-row--picked", pickBox.checked);
       renderBulkBar();
     });
-    if (state.picked[svc.name]) card.classList.add("card--picked");
-    var syncBtn = card.querySelector(".sync-tag--behind");
+    if (state.picked[svc.name]) tr.classList.add("svc-row--picked");
+    var syncBtn = tr.querySelector(".sync-tag--behind");
     if (syncBtn && canDo("operator")) syncBtn.addEventListener("click", function () { openReasonModal(svc); });
-    var verBtn = card.querySelector(".btn-versions");
+    var verBtn = tr.querySelector(".btn-versions");
     if (verBtn) verBtn.addEventListener("click", function () { openReleases(svc.name); });
-    var cfgBtn = card.querySelector(".btn-config");
-    if (cfgBtn) cfgBtn.addEventListener("click", function () { toggleConfig(card, svc.name); });
-    var editBtn = card.querySelector(".btn-edit");
+    var cfgBtn = tr.querySelector(".btn-config");
+    if (cfgBtn) cfgBtn.addEventListener("click", function () { toggleConfig(tr, svc.name); });
+    var editBtn = tr.querySelector(".btn-edit");
     if (editBtn) editBtn.addEventListener("click", function () { openServiceEditor(svc.name); });
-    return card;
+
+    // 行与配置行成对返回：调用处按「行 + 展开行」两行插入
+    tr._cfgRow = cfgRow;
+    return tr;
   }
 
   // ---------- 批量发布 ----------
@@ -1452,10 +1634,12 @@
     await loadHistory();
   }
 
-  async function toggleConfig(card, name) {
-    var box = card.querySelector(".card-config");
-    if (!box.hidden) { box.hidden = true; return; }
-    box.hidden = false;
+  async function toggleConfig(tr, name) {
+    var cfgRow = tr._cfgRow;
+    if (!cfgRow) return;
+    var box = cfgRow.querySelector(".cfg-box");
+    if (!cfgRow.hidden) { cfgRow.hidden = true; return; }
+    cfgRow.hidden = false;
     box.textContent = "加载中…";
     try {
       var cfg = await apiFetch("GET", "/api/services/" + encodeURIComponent(name));
@@ -2147,7 +2331,10 @@
     try {
       var list = (await apiFetch("GET", url)) || [];
       state.historyHasMore = list.length > state.historyLimit;
-      renderHistory(list.slice(0, state.historyLimit));
+      // 记下完整列表，总览「最近发布」直接取前 8 条，不再单独请求一次
+      state.historyList = list.slice(0, state.historyLimit);
+      renderHistory(state.historyList);
+      renderRecentRuns();
     } catch (e) {
       state.historyHasMore = false;
       els.historyFoot.hidden = true;
@@ -2614,6 +2801,54 @@ function findService(name) {
     });
     els.ovQueue.addEventListener("click", function () { loadMeta(); });
     els.ovRefresh.addEventListener("click", function () { loadSummary(); });
+
+    // 总览面板右下角的「查看全部」：跳到对应分区，不改变现有筛选
+    if (els.ovAllServices) {
+      els.ovAllServices.addEventListener("click", function () { switchTab("projects"); });
+    }
+    if (els.ovAllRuns) {
+      els.ovAllRuns.addEventListener("click", function () { switchTab("runs"); });
+    }
+
+    // 服务页工具条上的「有更新 / 异常」：和总览的 KPI 是同一组筛选，互相反映
+    if (els.projOnlyBehind) {
+      els.projOnlyBehind.addEventListener("click", function () {
+        state.onlyBehind = !state.onlyBehind;
+        if (state.onlyBehind) state.onlyUnhealthy = false;
+        renderServices();
+        renderOverview();
+      });
+    }
+    if (els.projOnlyUnhealthy) {
+      els.projOnlyUnhealthy.addEventListener("click", function () {
+        state.onlyUnhealthy = !state.onlyUnhealthy;
+        if (state.onlyUnhealthy) state.onlyBehind = false;
+        renderServices();
+        renderOverview();
+      });
+    }
+
+    // 版本与回滚：按服务筛选 + 「只看可回滚 / 只看已清理」两个互斥条件
+    if (els.relServiceFilter) {
+      els.relServiceFilter.addEventListener("change", function () {
+        state.relService = els.relServiceFilter.value || "";
+        renderReleases();
+      });
+    }
+    if (els.relOnlyAvailable) {
+      els.relOnlyAvailable.addEventListener("click", function () {
+        state.relOnlyAvailable = !state.relOnlyAvailable;
+        if (state.relOnlyAvailable) state.relOnlyGone = false;
+        renderReleases();
+      });
+    }
+    if (els.relOnlyGone) {
+      els.relOnlyGone.addEventListener("click", function () {
+        state.relOnlyGone = !state.relOnlyGone;
+        if (state.relOnlyGone) state.relOnlyAvailable = false;
+        renderReleases();
+      });
+    }
     els.ovRate.addEventListener("click", function () {
       openMetrics();
       if (!state.metrics) loadMetrics().then(function () { if (!els.metricsModal.hidden) openMetrics(); });
