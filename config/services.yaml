@@ -144,7 +144,7 @@ services:
     enabled: true
     executor: local
     git:
-      url: https://github.com/smallanorak/xiushenji-app.git
+      url: https://github.com/smallanorak/xiushenji-h5.git
       branch: main
     deploy_type: static
     port: 80
