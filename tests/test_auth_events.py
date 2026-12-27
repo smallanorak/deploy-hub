@@ -31,10 +31,27 @@ class AuthCase(unittest.TestCase):
         self.assertTrue(auth.auth_required())
 
     def test_nothing_configured_is_open(self):
+        """三个入口都没配置时才放开：显式打桩库内账号探测，避免本地开发库有账号时误判。"""
         settings.token = ""
         settings.raw = {"server": {}}
-        self.assertFalse(auth.auth_required())
-        self.assertEqual(auth.resolve(_Req("")).role, "admin")
+        orig = auth.user_store.login_enabled
+        auth.user_store.login_enabled = lambda: False
+        try:
+            self.assertFalse(auth.auth_required())
+            self.assertEqual(auth.resolve(_Req("")).role, "admin")
+        finally:
+            auth.user_store.login_enabled = orig
+
+    def test_db_accounts_alone_still_requires_auth(self):
+        """库里有账号密码用户（未配 env 令牌与 users）时同样要鉴权。"""
+        settings.token = ""
+        settings.raw = {"server": {}}
+        orig = auth.user_store.login_enabled
+        auth.user_store.login_enabled = lambda: True
+        try:
+            self.assertTrue(auth.auth_required())
+        finally:
+            auth.user_store.login_enabled = orig
 
     def test_unknown_role_falls_back_to_admin(self):
         settings.raw = {"server": {"users": [{"name": "x", "token": "t", "role": "root"}]}}

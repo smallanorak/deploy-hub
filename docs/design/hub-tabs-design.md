@@ -53,6 +53,8 @@
 | 队列与引擎状态 | `GET /api/meta`、`GET /api/queue` | current_deploy_id、running、queue、max_parallel |
 | 当前身份与角色 | `GET /api/me` / `/api/meta` | user.name、user.role |
 
+`available` 语义：`true` 表示该版本产物还在、可回滚；docker 按本地镜像存活判定，jar/static 按 `releases/<服务>/<artifact>` 目录存在性判定（`runner.py` 会用 `rotate_dirs` 按 `keep_count` 删除老目录）。`rollback_supported=false` 只出现在 `deploy_type` 不在 `jar/static/docker` 内的服务上，属新增类型时的前向兼容分支，页面此时只给说明、不给回滚按钮。
+
 ### 3. 结果页聚合方式
 
 - 进入 `releases` Tab 时，按 `state.services` 逐个并发请求 `/api/services/{name}/releases`（现网服务数个位数，并发可接受）；失败按单服务降级，不阻断整页。
