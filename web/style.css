@@ -1441,6 +1441,11 @@ body.has-bulk { padding-bottom: 76px; }
   vertical-align: middle;
 }
 
+.tag-archive {
+  background: #eceff1;
+  color: #607d8b;
+}
+
 .tag-cur {
   display: inline-flex;
   align-items: center;

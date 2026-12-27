@@ -600,7 +600,7 @@
         hint: svc.description || "定位到服务卡片",
         run: function () { jumpToService(svc.name); }
       });
-      if (canDo("operator")) {
+      if (canDo("operator") && !svc.archived) {
         items.push({
           label: "发布 · " + svc.name,
           hint: "打开发布弹窗，确认分支与变更",
@@ -807,8 +807,9 @@
   }
 
   function buildServiceCard(svc) {
+    var archived = !!svc.archived;
     var card = document.createElement("div");
-    card.className = "card" + (svc.enabled === false ? " disabled" : "");
+    card.className = "card" + ((svc.enabled === false || archived) ? " disabled" : "");
     card.dataset.svc = svc.name;
 
     var last = svc.last_deploy;
@@ -856,18 +857,20 @@
       : "";
 
     var h = svc.health || {};
-    var hLabel = { healthy: "在线", degraded: "异常", unknown: "未知" }[h.state] || "未知";
+    var hLabel = { healthy: "在线", degraded: "异常", unknown: "未知", archived: "归档" }[h.state] || "未知";
     var hTitle = esc(h.state ? (hLabel + " · " + (h.detail || "")) : "未探测") +
       (h.checked_at ? " · " + esc(fmtRelative(h.checked_at)) : "");
-    var healthHtml = '<span class="health-dot health--' + esc(h.state || "unknown") +
-      '" title="' + hTitle + '" role="img" aria-label="健康状态：' + hLabel + '"></span>';
+    var healthHtml = archived
+      ? '<span class="tag-auto tag-archive" title="该条目已归档，不走平台部署与健康探测">归档·不发布</span>'
+      : '<span class="health-dot health--' + esc(h.state || "unknown") +
+        '" title="' + hTitle + '" role="img" aria-label="健康状态：' + hLabel + '"></span>';
     // 重构建服务（weight>1）占多个并发额度，标出来避免"为什么它不能和其它构建同时跑"的疑问
     var weightTag = (svc.weight && svc.weight > 1)
       ? '<span class="tag-auto" title="占 ' + esc(svc.weight) + ' 个并发额度，同一时间只跑一个">重构建</span>'
       : "";
 
     var actionsHtml = "";
-    if (canDo("operator")) {
+    if (canDo("operator") && !archived) {
       actionsHtml += '<button type="button" class="btn btn-primary btn-deploy" data-name="' + esc(svc.name) + '">发布</button>';
     }
     var moreHtml = "";
@@ -923,7 +926,7 @@
 
     card.innerHTML =
       '<div class="card-head">' +
-        ((canDo("operator") && svc.enabled !== false)
+        ((canDo("operator") && svc.enabled !== false && !archived)
           ? '<label class="card-pick" title="勾选后可批量发布">' +
             '<input type="checkbox" class="card-pick-box" data-name="' + esc(svc.name) + '"' +
             (state.picked[svc.name] ? " checked" : "") +

@@ -44,6 +44,21 @@ class ServiceGroupCase(unittest.TestCase):
     def test_group_length_boundary(self):
         self.assertEqual(len(validate(base(group="组" * 40))["group"]), 40)
 
+    def test_non_archived_static_requires_web_root(self):
+        with self.assertRaises(ConfigError):
+            validate(base(static={"source_dir": "./dist", "web_root": ""}))
+
+    def test_archived_static_allows_empty_web_root(self):
+        svc = validate(base(archived=True, static={"source_dir": "miniprogram", "web_root": ""}))
+        self.assertTrue(svc["archived"])
+
+    def test_archived_defaults_false(self):
+        self.assertFalse(validate(base())["archived"])
+
+    def test_archived_must_be_bool(self):
+        with self.assertRaises(ConfigError):
+            validate(base(archived="yes"))
+
 
 if __name__ == "__main__":
     unittest.main()

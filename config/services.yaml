@@ -5,6 +5,8 @@
 #   （已 gitignore）后覆盖，平台启动时优先加载 local 文件。
 # - deploy_type 支持三种：jar（裸跑）、docker（容器编排）、static（静态托管）。
 # - 平台与目标服务同机执行；executor 默认 local（子进程本机执行），ssh 远程接口已预留但本期不启用。
+# - enabled: false 临时停用（可恢复），暂停发布与探测；archived: true 归档退役，不再走平台部署/探测/计数，
+#   归档条目允许不填 web_root / healthcheck / port。两者任一为真即拦截发布与回滚。
 
 server:
   host: 0.0.0.0

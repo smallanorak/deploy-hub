@@ -169,6 +169,15 @@ def _audit(request: Request, user: User, action: str, target: str = "", detail: 
         pass
 
 
+def _disabled_reason(svc: dict) -> str | None:
+    """返回不可操作原因；可操作时返回 None。归档优先于临时停用。"""
+    if svc.get("archived"):
+        return "该服务已归档，不走平台发布"
+    if not svc.get("enabled", True):
+        return "该服务已禁用"
+    return None
+
+
 def _runtime_warnings() -> list[dict[str, str]]:
     """磁盘 / 内存水位提示；前端顶栏据此显示黄条或红条。"""
     out: list[dict[str, str]] = []
@@ -284,6 +293,7 @@ def list_services(_: User = Depends(VIEWER)):
             "deploy_type": svc.get("deploy_type"),
             "port": svc.get("port"),
             "enabled": svc.get("enabled", True),
+            "archived": bool(svc.get("archived", False)),
             "keep_count": svc.get("keep_count"),
             "weight": runner.service_weight(svc),
             "git_url": (svc.get("git") or {}).get("url"),
@@ -544,8 +554,9 @@ async def deploy(name: str, request: Request, body: DeployBody = DeployBody(),
     svc = settings.get_service(name)
     if not svc:
         raise HTTPException(404, "服务不存在")
-    if not svc.get("enabled", True):
-        raise HTTPException(409, "该服务已禁用")
+    reason = _disabled_reason(svc)
+    if reason:
+        raise HTTPException(409, reason)
     _ensure_disk_headroom()
     branch = (body.branch or "").strip() or None
     if branch and not _BRANCH_RE.match(branch):
@@ -616,8 +627,9 @@ async def rollback_service(name: str, request: Request, body: RollbackBody = Rol
         raise HTTPException(404, "服务不存在")
     if svc.get("deploy_type") not in ("jar", "static", "docker"):
         raise HTTPException(409, f"{svc.get('deploy_type')} 类型不支持回滚")
-    if not svc.get("enabled", True):
-        raise HTTPException(409, "该服务已禁用")
+    reason = _disabled_reason(svc)
+    if reason:
+        raise HTTPException(409, reason)
 
     target = (body.target or "previous").strip()
     if target == "previous":
@@ -652,6 +664,9 @@ async def hook(name: str, request: Request):
     svc = settings.get_service(name)
     if not svc:
         raise HTTPException(404, "服务不存在")
+    reason = _disabled_reason(svc)
+    if reason:
+        return {"ignored": reason}
     if not webhook.enabled(svc):
         raise HTTPException(404, "该服务未开启自动发布")
     _ensure_disk_headroom()
@@ -694,8 +709,6 @@ async def hook(name: str, request: Request):
         return {"ignored": f"分支 {info['branch'] or '(空)'} 不在自动发布范围"}
     if not webhook.match_paths(svc, info["changed_paths"]):
         return {"ignored": "变更文件不在 watch_paths 范围"}
-    if not svc.get("enabled", True):
-        return {"ignored": "服务已禁用"}
 
     commit = (info["commit"] or "").strip()
     if commit:

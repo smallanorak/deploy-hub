@@ -29,7 +29,7 @@ README 只保留上手需要的部分，细节都在这里。
 | `jar.service_name` | systemd 单元名；环境变量与 JAVA_OPTS 由单元的 EnvironmentFile 管理 |
 | `docker.up_command` | `docker compose -f ... up -d --build` |
 | `docker.image_patterns` | 镜像轮转匹配前缀，如 `faq/server:*` |
-| `static.source_dir` / `static.include` / `static.web_root` | 静态拷贝规则与目标目录 |
+| `static.source_dir` / `static.include` / `static.web_root` | 静态拷贝规则与目标目录；非归档 static 必须填 `web_root`，归档条目可留空 |
 | `static.strategy` | `symlink`：版本目录 + 原子软链（推荐，回滚零拷贝）；`copy`：整棵目录原子切换——先复制到同级 `.new-<ts>`，再两次 rename，失败不会留空站，上一版另存 `.pre-rollback-<ts>` |
 | `healthcheck.url` | 留空跳过；`expect_status` 可单值或列表 |
 | `webhook.enabled` | `true` 才接收自动发布；默认关闭 |
@@ -41,7 +41,8 @@ README 只保留上手需要的部分，细节都在这里。
 | `keep_count` | 保留最近 N 份版本/镜像 |
 | `group` | 可选，卡片分组标题（如 `业务系统` / `基础设施`）；留空归到「未分组」，最长 40 字符 |
 | `weight` | 可选，该服务占几个并发额度，默认 1；Maven/npm 这类重构建配 2，配合 `server.max_parallel` 控制「同一时间只跑一个重构建」 |
-| `enabled` | `false` 时前端与 API 拒绝触发 |
+| `enabled` | `false` 临时停用（可恢复），前端与 API 拒绝触发发布/回滚/探测 |
+| `archived` | `true` 归档退役，不再走平台部署、探测与异常计数；前端灰显并带「归档·不发布」徽章，可查版本/历史/配置；归档条目允许不填 `web_root` / `healthcheck` / `port`。与 `enabled` 任一为真即拦截发布与回滚 |
 
 > systemd 形态说明：平台负责「拷新 jar 到 install_dir/app.jar + 重启单元」，数据库连接串、密钥、
 > JAVA_OPTS 由该服务自己的 systemd 单元 EnvironmentFile（如 `/etc/faq-platform/env`）提供，平台不代填。
@@ -175,7 +176,7 @@ server:
 `GET /healthz` 不需要令牌，给 systemd / 负载均衡 / 监控探活用：
 
 ```json
-{"status":"ok","version":"0.3.2","uptime_sec":81234,"engine_status":"idle","running":0,
+{"status":"ok","version":"0.3.3","uptime_sec":81234,"engine_status":"idle","running":0,
  "queue_len":0,"max_parallel":3,"disk_free_gb":12.4,"disk_level":"ok",
  "mem_used_mb":null,"mem_max_mb":null,"mem_percent":null,"db_ok":true,"db_error":""}
 ```

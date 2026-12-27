@@ -63,6 +63,10 @@ def _probe_http(url: str, expect: list[int]) -> tuple[bool, Optional[int], str, 
 
 def probe(service: dict[str, Any]) -> dict[str, Any]:
     """对单个服务做一次健康探测，返回归类后的健康结果。"""
+    if service.get("archived"):
+        return {"state": "archived", "detail": "归档·不发布",
+                "checked_at": db.now_iso(), "http_status": None}
+
     hc = service.get("healthcheck") or {}
     url = hc.get("url")
     if not url:

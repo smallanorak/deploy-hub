@@ -95,6 +95,12 @@ def validate(svc: Any) -> dict[str, Any]:
         svc["group"] = svc["group"].strip()
         _require(len(svc["group"]) <= 40, "group 最长 40 个字符")
 
+    # archived：归档退役条目，不再走平台部署 / 探测；允许空产物路径与健康检查
+    archived = svc.get("archived")
+    if archived is not None:
+        _require(isinstance(archived, bool), "archived 必须是布尔值")
+    svc["archived"] = bool(archived) if archived is not None else False
+
     build = svc.get("build") or {}
     _require(isinstance(build, dict), "build 必须是映射")
 
@@ -111,6 +117,9 @@ def validate(svc: Any) -> dict[str, Any]:
         st = svc.get("static") or {}
         _require(isinstance(st, dict), "static 必须是映射")
         _require(bool(st.get("source_dir")), "static 服务必须配置 static.source_dir")
+        if not svc["archived"]:
+            _require(bool(str(st.get("web_root") or "").strip()),
+                     "非归档 static 服务必须配置 static.web_root（归档条目可留空）")
         if st.get("strategy") is not None:
             _require(st["strategy"] in STRATEGIES,
                      f"static.strategy 只能是 {' / '.join(STRATEGIES)}；web_root 是软链时用 symlink")

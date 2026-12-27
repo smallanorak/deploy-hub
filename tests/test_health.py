@@ -36,6 +36,13 @@ class HealthProbeCase(unittest.TestCase):
         self.assertEqual(info["state"], "unknown")
         self.assertIsNone(info["http_status"])
 
+    def test_archived_not_probed(self):
+        with mock.patch.object(health.httpx, "get") as get:
+            info = health.probe({"name": "x", "archived": True})
+        self.assertEqual(info["state"], "archived")
+        self.assertIsNone(info["http_status"])
+        get.assert_not_called()
+
     def test_http_ok_is_healthy(self):
         with mock.patch.object(health.httpx, "get", return_value=_resp(200)):
             info = health.probe(_svc())

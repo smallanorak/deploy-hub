@@ -14,9 +14,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import cleanup, notify  # noqa: E402
-from app import deployers  # noqa: E402
+from app import deployers, main  # noqa: E402
 from app.deployers import _atomic_copy, _swap_static_tree, rollback  # noqa: E402
 from app.settings import settings  # noqa: E402
+
+
+class DisabledReasonCase(unittest.TestCase):
+    def test_active_returns_none(self):
+        self.assertIsNone(main._disabled_reason({"enabled": True}))
+
+    def test_disabled_message(self):
+        self.assertIn("已禁用", main._disabled_reason({"enabled": False}))
+
+    def test_archived_takes_precedence(self):
+        self.assertIn("归档", main._disabled_reason({"enabled": False, "archived": True}))
 
 
 class BakRotationTest(unittest.TestCase):
