@@ -178,7 +178,7 @@ server:
 `GET /healthz` 不需要令牌，给 systemd / 负载均衡 / 监控探活用：
 
 ```json
-{"status":"ok","version":"0.3.4","uptime_sec":81234,"engine_status":"idle","running":0,
+{"status":"ok","version":"0.3.5","uptime_sec":81234,"engine_status":"idle","running":0,
  "queue_len":0,"max_parallel":3,"disk_free_gb":12.4,"disk_level":"ok",
  "mem_used_mb":null,"mem_max_mb":null,"mem_percent":null,"db_ok":true,"db_error":""}
 ```

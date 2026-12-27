@@ -214,6 +214,12 @@
     auditMeta: $("audit-meta"),
     auditClose: $("audit-close"),
 
+    confirmModal: $("confirm-modal"),
+    confirmTitle: $("confirm-title"),
+    confirmMessage: $("confirm-message"),
+    confirmCancel: $("confirm-cancel"),
+    confirmOk: $("confirm-ok"),
+
     toast: $("toast")
   };
 
@@ -316,6 +322,28 @@
     toastTimer = setTimeout(function () {
       els.toast.className = "toast";
     }, 3200);
+  }
+
+  // 通用二次确认弹窗：返回 Promise<boolean>，取消/遮罩/Esc 为 false，确认按钮为 true。
+  var confirmResolve = null;
+  function closeConfirmModal(result) {
+    if (!els.confirmModal.hidden) els.confirmModal.hidden = true;
+    var pending = confirmResolve;
+    confirmResolve = null;
+    if (pending) pending(result);
+  }
+  function confirmDialog(opts) {
+    return new Promise(function (resolve) {
+      if (confirmResolve) { var old = confirmResolve; confirmResolve = null; old(false); }
+      confirmResolve = resolve;
+      els.confirmTitle.textContent = (opts && opts.title) || "确认操作";
+      els.confirmMessage.textContent = (opts && opts.message) || "";
+      els.confirmOk.textContent = (opts && opts.okText) || "确认";
+      var danger = !(opts && opts.danger === false);
+      els.confirmOk.className = "btn " + (danger ? "btn-danger" : "btn-primary");
+      els.confirmModal.hidden = false;
+      els.confirmOk.focus();
+    });
   }
 
   // ---------- API ----------
@@ -1272,7 +1300,13 @@
   async function deleteService() {
     var name = state.editorName;
     if (!name) return;
-    if (!window.confirm("删除服务 " + name + " 的配置？\n只删平台里的这条配置，不会卸载服务、不删已发布版本。")) return;
+    var ok = await confirmDialog({
+      title: "删除服务配置",
+      message: "删除服务 " + name + " 的配置？只删平台里的这条配置，不会卸载服务、不删已发布版本。",
+      okText: "删除",
+      danger: true
+    });
+    if (!ok) return;
     hideServiceError();
     els.serviceDelete.disabled = true;
     try {
@@ -1660,7 +1694,13 @@
 
   async function cancelActive() {
     if (!state.active) return;
-    if (!confirm("确定取消当前发布 " + state.active.deployId + " 吗？")) return;
+    var ok = await confirmDialog({
+      title: "取消发布",
+      message: "确定取消当前发布 " + state.active.deployId + " 吗？",
+      okText: "取消发布",
+      danger: true
+    });
+    if (!ok) return;
     try {
       await apiFetch("POST", "/api/deploys/" + encodeURIComponent(state.active.deployId) + "/cancel");
       toast("取消指令已发送", "success");
@@ -1996,7 +2036,13 @@ function findService(name) {
   }
 
   async function rollbackTo(name, deployId) {
-    if (!confirm("把 " + name + " 回滚到版本 " + deployId + "？\n会直接还原该版本产物并重启，不重新构建；当前版本会先另存一份。")) return;
+    var ok = await confirmDialog({
+      title: "版本回滚",
+      message: "把 " + name + " 回滚到版本 " + deployId + "？会直接还原该版本产物并重启，不重新构建；当前版本会先另存一份。",
+      okText: "回滚",
+      danger: true
+    });
+    if (!ok) return;
     try {
       var res = await apiFetch("POST", "/api/services/" + encodeURIComponent(name) + "/rollback",
         { target: deployId, reason: "手动回滚" });
@@ -2258,6 +2304,12 @@ function findService(name) {
     els.reasonCancel.addEventListener("click", closeReasonModal);
     els.reasonConfirm.addEventListener("click", confirmDeploy);
 
+    els.confirmCancel.addEventListener("click", function () { closeConfirmModal(false); });
+    els.confirmOk.addEventListener("click", function () { closeConfirmModal(true); });
+    els.confirmModal.addEventListener("click", function (e) {
+      if (e.target === els.confirmModal) closeConfirmModal(false);
+    });
+
     // 改分支后重新算预览（去抖 300ms，避免每敲一个字母就发请求）
     var previewTimer = null;
     els.branchInput.addEventListener("input", function () {
@@ -2358,6 +2410,7 @@ function findService(name) {
         els.releasesModal.hidden = true;
         els.auditDrawer.hidden = true;
         els.notifyModal.hidden = true;
+        closeConfirmModal(false);
         closeTopbarMenu();
         closeCmdk();
         closeMetrics();
