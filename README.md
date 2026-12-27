@@ -9,7 +9,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab)](requirements.txt)
 [![Stars](https://img.shields.io/github/stars/smallanorak/deploy-hub?style=social)](https://github.com/smallanorak/deploy-hub/stargazers)
 
-![服务卡片与发布历史](docs/images/ui-desktop-2026-12-13.png)
+![控制台总览](docs/images/console-overview.png)
 
 一台 4C 机器上跑着几个 Spring Boot jar、两个静态站，还有一两个 docker compose 服务。为此装 Jenkins 要维护 master/agent、给每个服务写一条 pipeline；上 ArgoCD 得先有 Kubernetes。真正需要的其实只有一件事：**点一下，把这次改动安全地换到线上，出问题能退回去，日志看得见。**
 
@@ -19,15 +19,19 @@ deploy-hub 只做这件事：单个 FastAPI 进程 + SQLite，子进程串行跑
 
 ## 界面
 
-| 发布前变更预览 | 步骤时间线 + 实时日志 | 历史详情抽屉 |
-| --- | --- | --- |
-| ![发布弹窗](docs/images/ui-preview-modal-2026-12-13.png) | ![实时日志](docs/images/ui/after-active.png) | ![详情抽屉](docs/images/ui/after-drawer.png) |
+左侧四项导航，每个视图一张表，一行一个对象。
 
-| 历史筛选与关键字搜 | 手机上发布 |
+| 总览：先看哪里要动 | 服务列表：一行一个可发布目标 |
 | --- | --- |
-| ![历史筛选](docs/images/ui-history-tools-2026-12-13.png) | ![移动端](docs/images/ui/after-mobile.png) |
+| ![总览](docs/images/console-overview.png) | ![服务列表](docs/images/console-services.png) |
+| 发布记录：按天分组，可按服务 / 状态 / 今天 / 近 7 天筛 | 版本与回滚：按服务分组，当前线上置顶 |
+| ![发布记录](docs/images/console-releases.png) | ![版本与回滚](docs/images/console-versions.png) |
 
-每张卡片先说清「线上是什么」：当前版本、最近一次结果与相对时间、本次耗时与该服务近 5 次成功发布中位数的对比。点「发布」先算一遍变更——几个提交、改了哪些文件、增删多少行，取不到就直说原因，不挡发布。
+窄视口（手机、窄窗口）下侧栏收成顶部导航，表格只留服务 / 健康 / 与远端 / 操作，操作列吸右不跟着横向滚动。
+
+<img src="docs/images/console-narrow.png" width="380" alt="窄视口下的服务列表">
+
+每一行先说清「线上是什么」：当前版本、最近一次结果与相对时间、与远端差几个提交。点「发布」先算一遍变更——几个提交、改了哪些文件、增删多少行，取不到就直说原因，不挡发布。
 
 ## 为什么是它
 
