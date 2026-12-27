@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>deploy-hub 多 Tab 改版 · 可点击原型（示意）</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#fff; --sub:#f1f3f7; --border:#e5e7eb; --border-strong:#d7dbe3;
+    --text:#0f172a; --muted:#5b6472; --dim:#8a93a3;
+    --primary:#1d4ed8; --primary-hover:#1e40af; --primary-soft:#e9efff;
+    --success:#15803d; --success-bg:#e9f7ef;
+    --failed:#b91c1c; --failed-bg:#fdecea;
+    --running:#1d4ed8; --running-bg:#e9efff;
+    --cancelled:#b45309; --cancelled-bg:#fdf3e2;
+    --radius:10px; --shadow:0 1px 3px rgba(16,24,40,.08);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.6}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px 60px}
+  .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+    background:var(--panel);border-bottom:1px solid var(--border);padding:12px 20px}
+  .brand{font-weight:700} .brand .v{color:var(--dim);font-weight:400;font-size:12px;margin-left:6px}
+  .spacer{flex:1}
+  .chip{border:1px solid var(--border-strong);border-radius:999px;padding:3px 12px;font-size:13px;color:var(--muted)}
+  .chip.role{color:var(--primary);background:var(--primary-soft);border-color:#c7d7fb}
+  .tabs{display:flex;gap:4px;flex-wrap:wrap;margin:18px 0 16px}
+  .tab{min-height:44px;padding:10px 18px;border:1px solid transparent;border-radius:var(--radius);background:none;
+    font-size:14px;color:var(--muted);cursor:pointer}
+  .tab.active{color:var(--primary);background:var(--primary-soft);font-weight:600}
+  .hint{color:var(--dim);font-size:12px;margin:0 0 14px}
+  /* 指标卡 */
+  .ov{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:16px}
+  .ov-item{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px;text-align:center;cursor:pointer;box-shadow:var(--shadow)}
+  .ov-item .num{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+  .ov-item .lbl{color:var(--muted);font-size:12px;margin-top:2px}
+  .ov-item.bad .num{color:var(--failed)} .ov-item.warn .num{color:var(--cancelled)}
+  /* 卡片网格 */
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow)}
+  .card-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+  .card-head .name{font-weight:600}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%}
+  .dot.ok{background:var(--success)} .dot.bad{background:var(--failed)} .dot.run{background:var(--running)} .dot.unk{background:var(--dim)}
+  .meta{color:var(--muted);font-size:12px;display:grid;gap:2px;margin:8px 0}
+  .bars{display:flex;gap:3px;margin:8px 0}
+  .bar{width:14px;height:8px;border-radius:2px}
+  .bar.ok{background:var(--success)} .bar.bad{background:var(--failed)} .bar.run{background:var(--running)}
+  .card-acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .btn{min-height:36px;padding:6px 14px;border-radius:8px;border:1px solid var(--border-strong);background:var(--panel);cursor:pointer;font-size:13px}
+  .btn.primary{background:var(--primary);color:#fff;border-color:var(--primary)}
+  .btn.danger{color:var(--failed);border-color:#f3c2c2;background:var(--failed-bg)}
+  .btn.ghost{color:var(--muted)}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  /* 表格 */
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+  th,td{padding:10px 12px;text-align:left;font-size:13px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:600;background:var(--sub)}
+  tr.clickable{cursor:pointer} tr.clickable:hover{background:var(--sub)}
+  .status{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px}
+  .status.ok{color:var(--success);background:var(--success-bg)}
+  .status.bad{color:var(--failed);background:var(--failed-bg)}
+  .status.run{color:var(--running);background:var(--running-bg)}
+  .status.cancel{color:var(--cancelled);background:var(--cancelled-bg)}
+  .filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+  .filters select,.filters input{min-height:36px;border:1px solid var(--border-strong);border-radius:8px;padding:6px 10px;background:var(--panel)}
+  /* 结果分组 */
+  .rel-group{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:14px}
+  .rel-group h3{margin:0 0 10px;font-size:14px}
+  .rel-current{background:var(--primary-soft);border:1px solid #c7d7fb;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:13px}
+  .rel-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border);font-size:13px}
+  .rel-row .grow{flex:1}
+  .muted{color:var(--muted)} .dim{color:var(--dim)}
+  /* 弹窗 / 抽屉 */
+  .mask{position:fixed;inset:0;background:rgba(15,23,42,.4);z-index:30;display:none}
+  .mask.open{display:block}
+  .modal{position:fixed;z-index:31;background:var(--panel);border-radius:14px;padding:20px;max-width:440px;width:calc(100% - 40px);left:50%;top:50%;transform:translate(-50%,-50%)}
+  .drawer{position:fixed;z-index:31;right:0;top:0;height:100%;width:420px;max-width:90vw;background:var(--panel);box-shadow:var(--shadow);padding:20px;display:none;flex-direction:column;gap:12px}
+  .drawer.open{display:flex}
+  .modal h3,.drawer h3{margin:0 0 4px;font-size:16px}
+  .field{margin:10px 0}
+  .field label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+  .field input,.field textarea{width:100%;border:1px solid var(--border-strong);border-radius:8px;padding:8px 10px;font-family:inherit}
+  .modal-acts,.drawer-acts{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+  .steps{display:grid;gap:8px}
+  .step{display:flex;justify-content:space-between;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:13px}
+  .log{background:#0d1117;color:#d5dde8;border-radius:8px;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;flex:1;overflow:auto}
+  .toast{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);background:var(--text);color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;z-index:40;display:none}
+  .toast.open{display:block}
+  .pane{display:none} .pane.active{display:block}
+  .empty{color:var(--dim);padding:24px;text-align:center}
+  @media (max-width:900px){.ov{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:repeat(2,1fr)}}
+  @media (max-width:600px){.ov{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">▲ deploy-hub<span class="v">v0.5.0 · 原型示意</span></span>
+    <span class="chip">引擎空闲</span>
+    <span class="chip">排队 0/2</span>
+    <span class="spacer"></span>
+    <span class="chip">审计</span><span class="chip">通知自检</span>
+    <span class="chip role">admin · 管理员</span>
+  </header>
+
+  <div class="wrap">
+    <p class="hint">可点击原型：静态示例数据，不接真实后端、不绑定技术框架；所有发布/回滚操作均为示意，不会真正执行。</p>
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-pane="overview">整体发布总览</button>
+      <button class="tab" data-pane="projects">项目列表</button>
+      <button class="tab" data-pane="runs">构建记录</button>
+      <button class="tab" data-pane="releases">构建结果</button>
+    </nav>
+
+    <!-- 总览 -->
+    <section class="pane active" id="pane-overview">
+      <div class="ov">
+        <div class="ov-item" data-go="projects" data-filter=""><div class="num">6</div><div class="lbl">个服务</div></div>
+        <div class="ov-item warn" data-go="projects" data-filter="behind"><div class="num">1</div><div class="lbl">个有更新</div></div>
+        <div class="ov-item bad" data-go="projects" data-filter="unhealthy"><div class="num">1</div><div class="lbl">个异常</div></div>
+        <div class="ov-item bad" data-go="runs" data-filter="failed"><div class="num">1</div><div class="lbl">24h 失败</div></div>
+        <div class="ov-item" data-go="runs" data-filter=""><div class="num">86%</div><div class="lbl">7 日成功率</div></div>
+        <div class="ov-item" data-go="runs" data-filter=""><div class="num">0/2</div><div class="lbl">队列 / 额度</div></div>
+      </div>
+      <div class="rel-group">
+        <h3>服务健康与版本一览</h3>
+        <div id="ov-services"></div>
+      </div>
+      <div class="rel-group">
+        <h3>近期失败（近 24h）</h3>
+        <div id="ov-fail"></div>
+      </div>
+    </section>
+
+    <!-- 项目列表 -->
+    <section class="pane" id="pane-projects">
+      <div class="filters">
+        <input type="search" id="svc-q" placeholder="过滤服务名 / 分组 / 描述" />
+        <span class="muted" id="svc-count"></span>
+        <button class="btn ghost" id="svc-clear">清除筛选</button>
+      </div>
+      <div class="grid" id="svc-grid"></div>
+    </section>
+
+    <!-- 构建记录 -->
+    <section class="pane" id="pane-runs">
+      <div class="filters">
+        <select id="run-status">
+          <option value="">全部状态</option>
+          <option value="success">成功</option>
+          <option value="failed">失败</option>
+          <option value="running">进行中</option>
+          <option value="cancelled">已取消</option>
+        </select>
+        <select id="run-service"><option value="">全部服务</option></select>
+        <label class="muted"><input type="checkbox" id="run-failed-only" /> 仅看失败</label>
+      </div>
+      <table>
+        <thead><tr><th>时间</th><th>服务</th><th>分支</th><th>操作人</th><th>状态</th><th>Commit</th><th>耗时</th><th>错误摘要</th></tr></thead>
+        <tbody id="run-body"></tbody>
+      </table>
+    </section>
+
+    <!-- 构建结果 -->
+    <section class="pane" id="pane-releases">
+      <div id="rel-list"></div>
+    </section>
+  </div>
+
+  <!-- 发布确认弹窗 -->
+  <div class="mask" id="deploy-mask">
+    <div class="modal">
+      <h3>触发发布</h3>
+      <p class="muted" id="deploy-sub">原型示意：不会真正构建或部署。</p>
+      <div class="field"><label>分支</label><input id="deploy-branch" value="main" /></div>
+      <div class="field"><label>变更预览（示意）</label><textarea rows="3" readonly class="muted">本次将拉取远端最新提交，构建后落包并做健康检查。</textarea></div>
+      <div class="field"><label>发布原因</label><textarea id="deploy-reason" rows="2" placeholder="手动触发"></textarea></div>
+      <div class="modal-acts">
+        <button class="btn ghost" id="deploy-cancel">取消</button>
+        <button class="btn primary" id="deploy-ok">确认发布（示意）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 详情抽屉 -->
+  <div class="mask" id="drawer-mask"></div>
+  <aside class="drawer" id="detail-drawer">
+    <h3>发布详情</h3>
+    <div class="muted" id="detail-meta"></div>
+    <div class="steps" id="detail-steps"></div>
+    <div class="log" id="detail-log">（日志示意）\n> 拉取代码 … 完成\n> 构建 … 完成\n> 落包 … 完成\n> 健康检查 … 通过</div>
+    <div class="drawer-acts">
+      <button class="btn ghost" id="detail-close">关闭</button>
+    </div>
+  </aside>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+  try{
+    // ---- 示例数据（静态，不接后端） ----
+    var services = [
+      {name:"lite-erp", group:"jar", port:8081, health:"ok",  commit:"3fd7a21", behind:false, unhealthy:false, desc:"轻量进销存 ERP"},
+      {name:"faq-platform", group:"jar", port:8082, health:"ok",  commit:"d8ae043", behind:true,  unhealthy:false, desc:"多租户 FAQ 中台"},
+      {name:"xiushenji-server", group:"jar", port:8083, health:"bad", commit:"120658d", behind:false, unhealthy:true,  desc:"修身记后端"},
+      {name:"xiushenji-h5", group:"static", port:80, health:"ok", commit:"b2f0a91", behind:false, unhealthy:false, desc:"修身记 H5"},
+      {name:"liteerp-web", group:"static", port:80, health:"ok", commit:"97b7355", behind:false, unhealthy:false, desc:"ERP 官网静态站"},
+      {name:"tcm-clinic", group:"jar", port:8084, health:"unk", commit:"abef997", behind:false, unhealthy:false, desc:"中医诊所服务"}
+    ];
+    var runs = [
+      {id:"d-1024", service:"faq-platform", branch:"main", actor:"admin", status:"success", commit:"d8ae043", duration:"1m12s", err:"", at:"12:06:58", steps:[["拉取代码","成功","4s"],["构建","成功","38s"],["落包","成功","6s"],["健康检查","成功","5s"]]},
+      {id:"d-1023", service:"xiushenji-server", branch:"main", actor:"admin", status:"failed", commit:"120658d", duration:"48s", err:"健康检查未通过：端口 8083 无响应", at:"11:42:10", steps:[["拉取代码","成功","3s"],["构建","成功","31s"],["落包","成功","5s"],["健康检查","失败","9s"]]},
+      {id:"d-1022", service:"lite-erp", branch:"main", actor:"operator", status:"success", commit:"3fd7a21", duration:"58s", err:"", at:"11:20:44", steps:[["拉取代码","成功","3s"],["构建","成功","33s"],["落包","成功","6s"],["健康检查","成功","6s"]]},
+      {id:"d-1021", service:"xiushenji-h5", branch:"main", actor:"admin", status:"success", commit:"b2f0a91", duration:"21s", err:"", at:"10:58:02", steps:[["拉取代码","成功","2s"],["构建","成功","8s"],["落包","成功","4s"],["健康检查","成功","3s"]]},
+      {id:"d-1020", service:"tcm-clinic", branch:"main", actor:"admin", status:"running", commit:"abef997", duration:"进行中", err:"", at:"10:31:27", steps:[["拉取代码","成功","3s"],["构建","进行中","—"],["落包","等待","—"],["健康检查","等待","—"]]},
+      {id:"d-1019", service:"liteerp-web", branch:"main", actor:"operator", status:"cancelled", commit:"97b7355", duration:"12s", err:"手动取消", at:"10:05:19", steps:[["拉取代码","成功","2s"],["构建","已取消","—"],["落包","等待","—"],["健康检查","等待","—"]]},
+      {id:"d-1018", service:"faq-platform", branch:"main", actor:"admin", status:"success", commit:"7817cde", duration:"1m05s", err:"", at:"昨天 18:22", steps:[["拉取代码","成功","3s"],["构建","成功","35s"],["落包","成功","6s"],["健康检查","成功","6s"]]},
+      {id:"d-1017", service:"lite-erp", branch:"main", actor:"admin", status:"success", commit:"d4ad624", duration:"55s", err:"", at:"昨天 16:40", steps:[["拉取代码","成功","3s"],["构建","成功","30s"],["落包","成功","6s"],["健康检查","成功","6s"]]}
+    ];
+    var releases = [
+      {service:"faq-platform", current:"d8ae043", currentAt:"12:06:58", items:[
+        {commit:"d8ae043", at:"12:06:58", dur:"1m12s", current:true, available:true},
+        {commit:"7817cde", at:"昨天 18:22", dur:"1m05s", current:false, available:true},
+        {commit:"a129c07", at:"前天 09:12", dur:"59s", current:false, available:false}
+      ]},
+      {service:"lite-erp", current:"3fd7a21", currentAt:"11:20:44", items:[
+        {commit:"3fd7a21", at:"11:20:44", dur:"58s", current:true, available:true},
+        {commit:"d4ad624", at:"昨天 16:40", dur:"55s", current:false, available:true}
+      ]},
+      {service:"xiushenji-server", current:"（健康检查失败，无可用当前版本）", currentAt:"11:42:10", items:[
+        {commit:"120658d", at:"11:42:10", dur:"48s", current:false, available:false}
+      ]}
+    ];
+
+    var $ = function(id){return document.getElementById(id)};
+    var state = {tab:"overview", filter:"", runStatus:"", runService:"", failedOnly:false, deployTarget:null};
+
+    function toast(msg){var t=$("toast");t.textContent=msg;t.classList.add("open");clearTimeout(t._tm);t._tm=setTimeout(function(){t.classList.remove("open")},2200);}
+    function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+
+    // ---- 渲染：总览服务一览 / 近期失败 ----
+    function healthDot(h){return '<span class="dot '+({ok:"ok",bad:"bad",run:"run",unk:"unk"}[h]||"unk")+'"></span>';}
+    function renderOverview(){
+      $("ov-services").innerHTML = services.map(function(s){
+        return '<div class="rel-row"><span>'+healthDot(s.health)+'<span class="grow"><b>'+esc(s.name)+'</b> <span class="muted">'+esc(s.desc)+'</span></span>'+
+          '<span class="muted">commit '+esc(s.commit)+'</span>'+
+          (s.behind?' <span class="status cancel">有更新</span>':'')+
+          (s.unhealthy?' <span class="status bad">异常</span>':'')+'</div>';
+      }).join("");
+      var fail = runs.filter(function(r){return r.status==="failed"});
+      $("ov-fail").innerHTML = fail.length ? fail.map(function(r){
+        return '<div class="rel-row clickable" data-run="'+r.id+'"><span class="grow"><b>'+esc(r.service)+'</b> <span class="muted">'+esc(r.commit)+'</span></span>'+
+          '<span class="muted">'+esc(r.actor)+'</span><span class="muted">'+esc(r.duration)+'</span><span class="status bad">失败</span></div>';
+      }).join("") : '<div class="empty">近 24 小时无失败发布</div>';
+    }
+
+    // ---- 渲染：项目卡片 ----
+    function visibleServices(){
+      var q=($("svc-q").value||"").trim().toLowerCase();
+      return services.filter(function(s){
+        if(state.filter==="behind" && !s.behind) return false;
+        if(state.filter==="unhealthy" && !s.unhealthy) return false;
+        if(q && (s.name+" "+s.group+" "+s.desc).toLowerCase().indexOf(q)<0) return false;
+        return true;
+      });
+    }
+    function renderCards(){
+      var list=visibleServices();
+      $("svc-count").textContent=list.length+" 个服务";
+      $("svc-grid").innerHTML = list.map(function(s){
+        var bars=[1,1,1,1,1].map(function(_,i){var st=i===4?(s.health==="bad"?"bad":(s.behind?"run":"ok")):"ok";return '<span class="bar '+st+'"></span>'}).join("");
+        return '<div class="card">'+
+          '<div class="card-head">'+healthDot(s.health)+'<span class="name">'+esc(s.name)+'</span><span class="dim">· '+esc(s.group)+'</span></div>'+
+          '<div class="meta"><span>端口 '+esc(s.port)+' · 分支 main · 保留 5 份</span><span>当前 commit '+esc(s.commit)+'</span></div>'+
+          '<div class="bars">'+bars+'</div>'+
+          '<div class="card-acts">'+
+            '<button class="btn primary" data-deploy="'+esc(s.name)+'">发布</button>'+
+            '<button class="btn ghost" data-rel="'+esc(s.name)+'">历史版本</button>'+
+            '<button class="btn ghost">配置</button>'+
+          '</div></div>';
+      }).join("") || '<div class="empty">无匹配服务</div>';
+    }
+
+    // ---- 渲染：记录表 ----
+    function statusTag(st){var m={success:["ok","成功"],failed:["bad","失败"],running:["run","进行中"],cancelled:["cancel","已取消"]};var x=m[st];return '<span class="status '+x[0]+'">'+x[1]+'</span>';}
+    function renderRuns(){
+      var list=runs.filter(function(r){
+        if(state.runStatus && r.status!==state.runStatus) return false;
+        if(state.runService && r.service!==state.runService) return false;
+        if(state.failedOnly && r.status!=="failed") return false;
+        return true;
+      });
+      $("run-body").innerHTML = list.map(function(r){
+        return '<tr class="clickable" data-run="'+r.id+'">'+
+          '<td>'+esc(r.at)+'</td><td>'+esc(r.service)+'</td><td>'+esc(r.branch)+'</td><td>'+esc(r.actor)+'</td>'+
+          '<td>'+statusTag(r.status)+'</td><td class="mono">'+esc(r.commit)+'</td><td>'+esc(r.duration)+'</td><td class="muted">'+esc(r.err||"—")+'</td></tr>';
+      }).join("") || '<tr><td colspan="8" class="empty">暂无发布记录</td></tr>';
+    }
+
+    // ---- 渲染：构建结果 ----
+    function renderReleases(){
+      $("rel-list").innerHTML = releases.map(function(g){
+        var rows=g.items.map(function(it){
+          var act=it.available
+            ? '<button class="btn ghost" data-rollback="'+esc(g.service)+'" data-commit="'+esc(it.commit)+'">回滚</button>'
+            : '<button class="btn ghost" disabled title="产物已清理，不可回滚">已清理</button>';
+          return '<div class="rel-row"><span class="grow"><b>'+esc(it.commit)+'</b> <span class="muted">'+esc(it.at)+' · '+esc(it.dur)+'</span>'+
+            (it.current?' <span class="status run">当前版本</span>':'')+(it.available?'':' <span class="status cancel">产物已清理</span>')+'</span>'+act+'</div>';
+        }).join("");
+        return '<div class="rel-group"><h3>'+esc(g.service)+'</h3>'+
+          '<div class="rel-current">当前版本：'+esc(g.current)+' <span class="muted">'+esc(g.currentAt)+'</span></div>'+rows+'</div>';
+      }).join("");
+    }
+
+    // ---- 详情抽屉 ----
+    function openDrawer(r){
+      $("detail-meta").textContent=r.service+" · "+r.branch+" · "+r.actor+" · "+r.at;
+      $("detail-steps").innerHTML=r.steps.map(function(s){
+        var cls=s[1]==="成功"?"ok":(s[1]==="失败"?"bad":(s[1]==="进行中"?"run":"cancel"));
+        return '<div class="step"><span>'+esc(s[0])+'</span><span class="status '+cls+'">'+esc(s[1])+' · '+esc(s[2])+'</span></div>';
+      }).join("");
+      $("detail-drawer").classList.add("open");
+      $("drawer-mask").classList.add("open");
+    }
+    function closeDrawer(){$("detail-drawer").classList.remove("open");$("drawer-mask").classList.remove("open");}
+
+    // ---- Tab 切换 ----
+    function go(tab,filter){
+      state.tab=tab; if(filter!==undefined) state.filter=filter;
+      Array.prototype.forEach.call(document.querySelectorAll(".tab"),function(b){b.classList.toggle("active",b.dataset.pane===tab)});
+      Array.prototype.forEach.call(document.querySelectorAll(".pane"),function(p){p.classList.toggle("active",p.id==="pane-"+tab)});
+      if(tab==="projects") renderCards();
+      if(tab==="runs") renderRuns();
+      if(tab==="releases") renderReleases();
+      if(tab==="overview") renderOverview();
+    }
+
+    // ---- 事件绑定 ----
+    $("tabs").addEventListener("click",function(e){var b=e.target.closest(".tab");if(b)go(b.dataset.pane);});
+    $("svc-q").addEventListener("input",renderCards);
+    $("svc-clear").addEventListener("click",function(){state.filter="";$("svc-q").value="";renderCards();});
+    $("run-status").addEventListener("change",function(){state.runStatus=this.value;renderRuns();});
+    $("run-service").addEventListener("change",function(){state.runService=this.value;renderRuns();});
+    $("run-failed-only").addEventListener("change",function(){state.failedOnly=this.checked;renderRuns();});
+
+    document.body.addEventListener("click",function(e){
+      var ov=e.target.closest("[data-go]");
+      if(ov){go(ov.dataset.go,ov.dataset.filter);return;}
+      var dep=e.target.closest("[data-deploy]");
+      if(dep){state.deployTarget=dep.dataset.deploy;$("deploy-sub").textContent="原型示意：不会真正构建或部署（"+dep.dataset.deploy+"）。";$("deploy-mask").classList.add("open");return;}
+      var rel=e.target.closest("[data-rel]");
+      if(rel){go("releases");return;}
+      var rb=e.target.closest("[data-rollback]");
+      if(rb){toast("原型示意：回滚到 "+rb.dataset.commit+"（未真正执行）");return;}
+      var rw=e.target.closest("[data-run]");
+      if(rw){var r=runs.find(function(x){return x.id===rw.dataset.run});if(r)openDrawer(r);return;}
+    });
+
+    $("deploy-cancel").addEventListener("click",function(){$("deploy-mask").classList.remove("open");});
+    $("deploy-ok").addEventListener("click",function(){$("deploy-mask").classList.remove("open");toast("原型示意：已提交发布（"+(state.deployTarget||"")+"），未真正执行");});
+    $("detail-close").addEventListener("click",closeDrawer);
+    $("drawer-mask").addEventListener("click",closeDrawer);
+    document.addEventListener("keydown",function(e){if(e.key==="Escape"){closeDrawer();$("deploy-mask").classList.remove("open");}});
+
+    // 服务下拉填充
+    $("run-service").innerHTML += services.map(function(s){return '<option value="'+esc(s.name)+'">'+esc(s.name)+'</option>'}).join("");
+
+    renderOverview();
+  }catch(err){
+    var d=document.createElement("div");d.className="empty";d.textContent="原型加载失败："+(err&&err.message?err.message:err);
+    var b=document.querySelector(".wrap");if(b)b.appendChild(d);
+  }
+})();
+</script>
+</body>
+</html>

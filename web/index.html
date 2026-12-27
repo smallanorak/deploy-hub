@@ -97,6 +97,14 @@
   <div class="sys-banner" id="sys-banner" role="status" aria-live="polite" hidden></div>
 
   <main class="container">
+    <nav class="nav-tabs" id="tabs" role="tablist">
+      <button type="button" class="tab-link active" data-tab="overview" role="tab">整体发布总览</button>
+      <button type="button" class="tab-link" data-tab="projects" role="tab">项目列表</button>
+      <button type="button" class="tab-link" data-tab="runs" role="tab">构建记录</button>
+      <button type="button" class="tab-link" data-tab="releases" role="tab">构建结果</button>
+    </nav>
+
+    <section class="pane" id="pane-overview">
     <!-- 概览条：打开页面先看有没有事，数字都能点开对应筛选 -->
     <div class="overview" id="overview" hidden>
       <button type="button" class="ov-item" id="ov-total" title="全部服务">
@@ -119,8 +127,8 @@
       </button>
       <span class="ov-refresh muted" id="ov-refresh"></span>
     </div>
-
-    <!-- 服务卡片列表 -->
+    </section><!-- /pane-overview -->
+    <section class="pane" id="pane-projects">
     <section class="section">
       <div class="section-head">
         <div class="section-title">
@@ -140,8 +148,9 @@
         <p class="empty-hint">正在加载服务…</p>
       </div>
     </section>
+    </section><!-- /pane-projects -->
 
-    <!-- 进行中的发布（实时日志） -->
+    <!-- 进行中的发布（实时日志）：全局浮层，不归属某个 Tab -->
     <section class="section" id="active-section" hidden>
       <div class="section-head">
         <div class="section-title">
@@ -176,10 +185,11 @@
     </section>
 
     <!-- 历史记录 -->
+    <section class="pane" id="pane-runs">
     <section class="section" id="history-section">
       <div class="section-head">
         <div class="section-title">
-          <h2>发布历史</h2>
+          <h2>构建记录</h2>
           <p class="section-desc">点击任意一行查看阶段耗时与完整日志</p>
         </div>
         <div class="section-actions">
@@ -224,6 +234,23 @@
           <span id="history-count"></span>
           <button type="button" id="history-more" class="btn btn-ghost btn-small" hidden>加载更多</button>
         </div>
+      </div>
+    </section>
+    </section><!-- /pane-runs -->
+
+    <!-- 构建结果：按服务分组的线上版本与历史成功版本 -->
+    <section class="pane" id="pane-releases">
+      <div class="section-head">
+        <div class="section-title">
+          <h2>构建结果</h2>
+          <p class="section-desc">各服务线上当前版本与历史成功版本，产物可用时可回滚</p>
+        </div>
+        <div class="section-actions">
+          <button type="button" id="refresh-releases" class="btn btn-ghost btn-small">刷新</button>
+        </div>
+      </div>
+      <div class="releases-groups" id="releases-groups">
+        <p class="empty-hint">正在加载…</p>
       </div>
     </section>
   </main>
@@ -326,8 +353,8 @@
           <input type="password" id="new-password" placeholder="初始密码（至少 8 位，含字母和数字）"
                  autocomplete="new-password" required />
           <select id="new-role">
-            <option value="operator">开发账户（operator）</option>
-            <option value="admin">管理员（admin）</option>
+            <option value="operator">开发账户</option>
+            <option value="admin">管理员</option>
           </select>
           <button type="submit" class="btn btn-primary" id="new-user-submit">创建</button>
         </div>

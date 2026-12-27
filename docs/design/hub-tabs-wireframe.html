@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>deploy-hub 多 Tab 改版 · 交互示意图（示意）</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#fff; --sub:#f1f3f7; --border:#e5e7eb; --border-strong:#d7dbe3;
+    --text:#0f172a; --muted:#5b6472; --dim:#8a93a3;
+    --primary:#1d4ed8; --primary-soft:#e9efff;
+    --success:#15803d; --success-bg:#e9f7ef;
+    --failed:#b91c1c; --failed-bg:#fdecea;
+    --running:#1d4ed8; --running-bg:#e9efff;
+    --cancelled:#b45309; --cancelled-bg:#fdf3e2;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.6}
+  .wrap{max-width:1080px;margin:0 auto}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:var(--muted);margin:0 0 4px}
+  .badge{display:inline-block;font-size:12px;color:var(--dim);border:1px dashed var(--border-strong);
+    border-radius:999px;padding:2px 10px;margin-left:8px}
+  .note{color:var(--muted);font-size:13px;margin:8px 0 20px}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:20px}
+  .panel h2{font-size:15px;margin:0 0 12px}
+  /* 顶栏示意 */
+  .topbar{display:flex;align-items:center;gap:16px;background:var(--panel);border:1px solid var(--border);
+    border-radius:10px;padding:10px 16px;margin-bottom:12px}
+  .brand{font-weight:700}
+  .brand .v{color:var(--dim);font-weight:400;font-size:12px;margin-left:6px}
+  .spacer{flex:1}
+  .chip{border:1px solid var(--border-strong);border-radius:999px;padding:3px 12px;font-size:13px;color:var(--muted)}
+  .chip.role{color:var(--primary);background:var(--primary-soft);border-color:#c7d7fb}
+  /* Tab 导航 */
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:16px;flex-wrap:wrap}
+  .tab{padding:8px 16px;font-size:14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+  .tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+  /* 信息架构四列 */
+  .ia{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  .col{background:var(--sub);border:1px solid var(--border);border-radius:10px;padding:12px}
+  .col h3{font-size:13px;margin:0 0 8px}
+  .item{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:13px}
+  .item .t{font-weight:600}
+  .item .d{color:var(--muted);font-size:12px}
+  .kv{display:flex;justify-content:space-between;color:var(--muted);font-size:12px}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+  .dot.ok{background:var(--success)} .dot.bad{background:var(--failed)} .dot.run{background:var(--running)} .dot.unk{background:var(--dim)}
+  /* 流程 */
+  .flow{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}
+  .node{background:var(--panel);border:1px solid var(--border-strong);border-radius:10px;padding:12px;flex:1;min-width:150px}
+  .node .n-t{font-weight:600;margin-bottom:4px}
+  .node .n-d{color:var(--muted);font-size:12px}
+  .arrow{align-self:center;color:var(--dim);font-size:18px}
+  /* 状态流转 */
+  .states{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .st{border-radius:999px;padding:6px 14px;font-size:13px;border:1px solid}
+  .st.queue{color:var(--dim);background:var(--sub);border-color:var(--border-strong)}
+  .st.run{color:var(--running);background:var(--running-bg);border-color:#c7d7fb}
+  .st.ok{color:var(--success);background:var(--success-bg);border-color:#bfe6cd}
+  .st.bad{color:var(--failed);background:var(--failed-bg);border-color:#f3c2c2}
+  .st.cancel{color:var(--cancelled);background:var(--cancelled-bg);border-color:#ecd9b0}
+  .sarrow{color:var(--dim)}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:10px}
+  @media (max-width:900px){.ia{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>deploy-hub 多 Tab 改版 · 交互示意图<span class="badge">示意，非最终视觉</span></h1>
+  <p class="sub">对应产品设计文档：<code>hub-tabs-product-design.md</code></p>
+  <p class="note">本图为产品评审用线框与流程示意，字段、状态口径以产品设计文档为准；不含技术选型、表结构与接口契约。</p>
+
+  <!-- 顶栏示意（全局，不随 Tab 切换） -->
+  <div class="topbar">
+    <span class="brand">▲ deploy-hub<span class="v">v0.5.0</span></span>
+    <span class="chip">引擎空闲</span>
+    <span class="chip">排队 0/2</span>
+    <span class="spacer"></span>
+    <span class="chip">审计</span><span class="chip">通知自检</span>
+    <span class="chip role">admin · 管理员</span>
+  </div>
+
+  <!-- Tab 导航 -->
+  <div class="tabs">
+    <div class="tab active">整体发布总览</div>
+    <div class="tab">项目列表</div>
+    <div class="tab">构建记录</div>
+    <div class="tab">构建结果</div>
+  </div>
+
+  <!-- 信息架构 -->
+  <div class="panel">
+    <h2>一、信息架构（四个 Tab 分区）</h2>
+    <div class="ia">
+      <div class="col">
+        <h3>① 整体发布总览（默认落地）</h3>
+        <div class="item"><div class="t">全局指标卡</div><div class="d">服务总数 · 有更新 · 异常 · 24h 失败 · 7 日成功率 · 队列/额度</div></div>
+        <div class="item"><div class="t">服务健康与版本一览</div><div class="d">状态点 · 当前 commit · 最近结果 · 是否落后</div></div>
+        <div class="item"><div class="t">近期失败</div><div class="d">近 24h 失败任务：服务/commit/操作人/耗时/错误摘要</div></div>
+        <div class="item"><div class="t">队列与执行中</div><div class="d">排队任务 · 当前执行任务 · 实时日志入口</div></div>
+      </div>
+      <div class="col">
+        <h3>② 项目列表</h3>
+        <div class="item"><div class="t">服务卡片网格</div><div class="d">搜索 / 分组 / 计数 / 刷新 / 新增服务（管理员）</div></div>
+        <div class="item"><div class="t">卡片字段</div><div class="d">健康点 · 类型 · 端口/分支/保留份数 · 当前版本 · 结果方块条</div></div>
+        <div class="item"><div class="t">卡片操作</div><div class="d">发布 · 历史版本/回滚 · 配置编辑 · 删除（按角色显隐）</div></div>
+        <div class="item"><div class="d">批量发布勾选条；总览筛选结果联动子集</div></div>
+      </div>
+      <div class="col">
+        <h3>③ 构建记录</h3>
+        <div class="item"><div class="t">任务流水表</div><div class="d">时间 · 服务 · 分支 · 触发/操作人 · 状态 · Commit · 耗时 · 错误摘要</div></div>
+        <div class="item"><div class="t">筛选</div><div class="d">服务 · 状态 · 今天/近 7 天/全部 · 关键词 · 仅失败</div></div>
+        <div class="item"><div class="t">详情抽屉</div><div class="d">步骤（拉代码/构建/落包/健康检查）+ 实时日志</div></div>
+      </div>
+      <div class="col">
+        <h3>④ 构建结果</h3>
+        <div class="item"><div class="t">按服务分组</div><div class="d">当前线上版本卡片：commit · 产物 · 发布时间 · 模式</div></div>
+        <div class="item"><div class="t">历史成功版本</div><div class="d">commit · 产物 · 时间 · 耗时 · 是否当前 · 产物是否可用</div></div>
+        <div class="item"><div class="t">回滚</div><div class="d">产物可用可回滚；已清理置灰并标注；不支持类型标注</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主流程 -->
+  <div class="panel">
+    <h2>二、主流程：看全局 → 定位问题 → 处置</h2>
+    <div class="flow">
+      <div class="node"><div class="n-t">总览看全局</div><div class="n-d">指标卡判断有无异常/失败/排队</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="n-t">跳转定位</div><div class="n-d">点指标进项目列表（落后/异常）或记录（近 24h 失败）</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="n-t">看详情定位</div><div class="n-d">记录行开详情抽屉：步骤成败 + 日志</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="n-t">处置</div><div class="n-d">重试发布 / 回滚到历史成功版本；结果页选可回滚版本</div></div>
+    </div>
+    <div class="legend">异常流程：远端仓库不可达 → 同步状态标「未知」，不计入落后/异常，不阻断整页；权限不足 → 入口按角色隐藏，不暴露配置细节。</div>
+  </div>
+
+  <!-- 状态流转 -->
+  <div class="panel">
+    <h2>三、发布任务状态流转（产品视角）</h2>
+    <div class="states">
+      <span class="st queue">排队中</span><span class="sarrow">→</span>
+      <span class="st run">进行中</span><span class="sarrow">→</span>
+      <span class="st ok">成功</span>
+      <span class="sarrow">／</span>
+      <span class="st bad">失败</span><span class="sarrow">→ 自动回滚</span>
+      <span class="sarrow">／</span>
+      <span class="st cancel">已取消</span>
+    </div>
+    <div class="legend">
+      <span><span class="dot ok"></span>成功：健康检查通过、产物落位</span>
+      <span><span class="dot bad"></span>失败：任一步骤失败，按现状自动回滚</span>
+      <span><span class="dot run"></span>进行中：排队等待或正在执行</span>
+      <span><span class="dot unk"></span>已取消：执行中被手动取消</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>
