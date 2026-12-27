@@ -44,7 +44,7 @@ echo
 echo "[1/10] deploy-hub（发布平台 /hub/）"
 check_code "平台首页可访问" 200 "$BASE/hub/"
 if [ -n "$HUB_TOKEN" ]; then
-check_json "服务清单数量=9" 'length' 9 -H "Authorization: Bearer $HUB_TOKEN" "$BASE/hub/api/services"
+check_json "服务清单数量=12" 'length' 12 -H "Authorization: Bearer $HUB_TOKEN" "$BASE/hub/api/services"
 check_json "最近一次发布状态" '.[0].status' "success" -H "Authorization: Bearer $HUB_TOKEN" "$BASE/hub/api/deploys?limit=1"
 else
 skip "未配置 HUB_TOKEN，跳过发布平台接口检查"
