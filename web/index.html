@@ -11,8 +11,8 @@
   <meta name="format-detection" content="telephone=no" />
   <title>deploy-hub · 轻量发布平台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23111827'/%3E%3Cpath d='M8 3.5 12.5 12h-9z' fill='%23f9fafb'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./style.css" />
-  <link rel="stylesheet" href="./console.css" />
+  <link rel="stylesheet" href="./style.css?v=0.5.7" />
+  <link rel="stylesheet" href="./console.css?v=0.5.7" />
 </head>
 <body>
   <!-- 登录闸门：库里配了账号且未登录时全屏显示，登录成功后隐藏 -->
@@ -388,6 +388,7 @@
         </div>
       </div>
       <div class="drawer-meta" id="detail-meta"></div>
+      <p class="drawer-error" id="detail-error" hidden></p>
       <div class="drawer-actions" id="detail-actions" hidden></div>
       <div class="tabs">
         <button type="button" class="tab active" data-tab="steps">步骤</button>
@@ -444,15 +445,29 @@
       <form class="users-add" id="users-add-form" autocomplete="off">
         <strong class="users-add-title">新增账号</strong>
         <div class="users-add-fields">
-          <input type="text" id="new-username" placeholder="账号（3-32 位字母数字下划线）"
-                 spellcheck="false" required />
-          <input type="text" id="new-display" placeholder="显示名（可空）" />
-          <input type="password" id="new-password" placeholder="初始密码（至少 8 位，含字母和数字）"
-                 autocomplete="new-password" required />
-          <select id="new-role">
-            <option value="operator">开发账户</option>
-            <option value="admin">管理员</option>
-          </select>
+          <label class="field">
+            <span class="field-label">账号</span>
+            <input type="text" id="new-username" placeholder="3-32 位字母数字下划线"
+                   spellcheck="false" required />
+          </label>
+          <label class="field">
+            <span class="field-label">显示名</span>
+            <input type="text" id="new-display" placeholder="可空，默认同账号" />
+          </label>
+          <label class="field">
+            <span class="field-label">初始密码</span>
+            <input type="password" id="new-password" placeholder="至少 8 位，含字母和数字"
+                   autocomplete="new-password" required />
+          </label>
+          <label class="field">
+            <span class="field-label">角色</span>
+            <select id="new-role">
+              <option value="operator">开发账户</option>
+              <option value="admin">管理员</option>
+            </select>
+          </label>
+        </div>
+        <div class="users-add-foot">
           <button type="submit" class="btn btn-primary" id="new-user-submit">创建</button>
         </div>
         <p class="users-add-err" id="users-add-err" hidden></p>
@@ -468,16 +483,16 @@
     <div class="modal">
       <h3 id="pwd-title">修改密码</h3>
       <p class="modal-sub" id="pwd-sub">改完密码后，其它设备上的登录会自动失效。</p>
-      <label class="login-field">
-        <span>原密码</span>
+      <label class="field">
+        <span class="field-label">原密码</span>
         <input type="password" id="pwd-old" autocomplete="current-password" />
       </label>
-      <label class="login-field">
-        <span>新密码</span>
+      <label class="field">
+        <span class="field-label">新密码</span>
         <input type="password" id="pwd-new" autocomplete="new-password" />
       </label>
-      <label class="login-field">
-        <span>确认新密码</span>
+      <label class="field">
+        <span class="field-label">确认新密码</span>
         <input type="password" id="pwd-confirm" autocomplete="new-password" />
       </label>
       <p class="login-err" id="pwd-err" hidden></p>
@@ -530,9 +545,8 @@
       <p class="modal-sub">给已配置的每个渠道各发一条测试消息，看谁能收到、谁配错了</p>
       <div class="releases-list" id="notify-list"></div>
       <div class="modal-actions">
-        <button type="button" id="notify-send" class="btn btn-primary">重新发送</button>
-        <span class="modal-spacer"></span>
         <button type="button" id="notify-close" class="btn btn-ghost">关闭</button>
+        <button type="button" id="notify-send" class="btn btn-primary">重新发送</button>
       </div>
     </div>
   </div>
@@ -545,7 +559,7 @@
       <div class="metrics-wrap">
         <table class="metrics-table">
           <thead>
-            <tr><th>服务</th><th>发布</th><th>失败</th><th>成功率</th><th>P50</th><th>P95</th></tr>
+            <tr><th>服务</th><th class="num">发布</th><th class="num">失败</th><th class="num">成功率</th><th class="num">P50</th><th class="num">P95</th></tr>
           </thead>
           <tbody id="metrics-body"></tbody>
         </table>
@@ -567,7 +581,7 @@
     </div>
   </div>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=0.5.7"></script>
 </body>
 </html>
 

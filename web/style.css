@@ -326,7 +326,7 @@ code, pre, .mono { font-family: var(--font-mono); }
   border-color: #f3c6c4;
 }
 .btn-danger:hover:not(:disabled) { background: #fbe1de; }
-.btn-small { height: 28px; padding: 0 10px; font-size: var(--fs-xs); }
+.btn-small { height: 30px; padding: 0 12px; font-size: var(--fs-xs); }
 
 .select {
   height: 34px;
@@ -958,15 +958,17 @@ button.sync-tag:hover { filter: brightness(0.97); }
 .modal textarea,
 .modal .text-input {
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--r-sm);
-  background: var(--bg);
+  background: var(--panel);
   color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--fs-sm);
   resize: vertical;
 }
+.modal textarea { height: auto; padding: 8px 10px; line-height: 1.6; }
 .modal textarea:focus,
 .modal .text-input:focus {
   outline: none;
@@ -975,6 +977,39 @@ button.sync-tag:hover { filter: brightness(0.97); }
   background: var(--panel);
 }
 .modal .text-input { font-family: var(--font-mono); }
+
+/* 弹窗字段：标签在上、控件满宽且高度统一，避免标签文字长短把输入框顶歪 */
+.modal .field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 var(--sp-12);
+}
+.modal .field-label { font-size: var(--fs-xs); color: var(--text-muted); }
+.modal .field input,
+.modal .field select {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+}
+.modal .field input::placeholder { color: var(--text-dim); }
+.modal .field input:focus,
+.modal .field select:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 var(--sp-16);
+}
 .modal-actions {
   display: flex;
   align-items: center;
@@ -1154,6 +1189,7 @@ body.has-bulk { padding-bottom: 76px; }
   font-weight: 600;
 }
 .metrics-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.metrics-table th.num { text-align: right; }
 .metrics-table tr:last-child td { border-bottom: 0; }
 .metrics-table .rate-ok { color: var(--success); font-weight: 600; }
 .metrics-table .rate-bad { color: var(--failed); font-weight: 600; }
@@ -1264,6 +1300,16 @@ body.has-bulk { padding-bottom: 76px; }
 }
 .drawer-meta b { color: var(--text); }
 .drawer-meta code { color: var(--text); font-family: var(--font-mono); }
+.drawer-error {
+  margin: 0;
+  padding: 8px var(--sp-24);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--failed);
+  background: var(--failed-bg);
+  border-bottom: 1px solid var(--border);
+  word-break: break-word;
+}
 
 .tabs { display: flex; gap: 2px; padding: var(--sp-12) var(--sp-24) 0; background: var(--bg); }
 .tab {
@@ -1363,7 +1409,7 @@ body.has-bulk { padding-bottom: 76px; }
 /* ---------- 队列 / 身份 / 回滚 / 审计（v0.2 新增） ---------- */
 /* 历史工具栏的快捷筛选 chip（仅看失败 / 今天 / 近 7 天） */
 .chip-toggle {
-  height: 26px;
+  height: 30px;
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -1859,32 +1905,24 @@ body.login-open { overflow: hidden; }
 }
 .users-table tr:last-child td { border-bottom: none; }
 .users-acts { display: flex; gap: var(--sp-4); flex-wrap: wrap; }
+.users-table td { vertical-align: middle; }
+.users-table td:last-child { white-space: normal; }
+.users-sub { margin-left: 6px; font-size: var(--fs-xs); color: var(--text-dim); }
+.users-note { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--text-dim); }
 
 .users-add { margin-top: var(--sp-16); padding: var(--sp-12); background: var(--panel-sub); border-radius: var(--r-sm); }
 .users-add-title { display: block; margin-bottom: var(--sp-8); font-size: var(--fs-sm); color: var(--text-muted); }
 .users-add-fields {
   display: grid;
-  grid-template-columns: 1.1fr 1fr 1.3fr auto auto;
-  gap: var(--sp-8);
-  align-items: center;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 var(--sp-16);
 }
-.users-add-fields input,
-.users-add-fields select {
-  height: 34px;
-  padding: 0 10px;
-  font: inherit;
-  font-size: var(--fs-sm);
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
+.users-add-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--sp-4);
 }
-.users-add-fields input:focus,
-.users-add-fields select:focus {
-  outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-soft);
-}
+.users-add .field { margin-bottom: var(--sp-8); }
 .users-add-err {
   margin: var(--sp-8) 0 0;
   font-size: var(--fs-sm);
@@ -1894,7 +1932,8 @@ body.login-open { overflow: hidden; }
 
 @media (max-width: 760px) {
   .login-card { padding: var(--sp-24); }
-  .users-add-fields { grid-template-columns: 1fr 1fr; }
+  .users-add-fields,
+  .field-grid { grid-template-columns: 1fr; }
   .users-table th:nth-child(4),
   .users-table td:nth-child(4) { display: none; }
 }

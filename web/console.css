@@ -303,6 +303,18 @@
 .table .col-state { width: 108px; }
 .table .col-service { width: 168px; }
 
+/* 服务表固定列宽：内容再长也不把整表撑过容器，「近 10 次」不会被吸右的操作列盖住 */
+.table-services { table-layout: fixed; }
+.table-services th:nth-child(2) { width: auto; }
+.table-services .col-type { width: 66px; }
+.table-services th:nth-child(4) { width: 64px; }
+.table-services th:nth-child(5) { width: 84px; }
+.table-services .col-cur { width: 80px; }
+.table-services .col-last { width: 112px; }
+.table-services .col-squares { width: 74px; }
+.table-services .col-act { width: 224px; }
+.table-services td { overflow: hidden; }
+
 /* 发布记录：错误摘要单行省略，行内动作跟在后面 */
 .table .cell-time { justify-content: center; }
 .table .err-cell { max-width: 300px; }
@@ -317,7 +329,14 @@
 }
 
 /* 服务行 */
-.svc-name { display: block; font-weight: 600; color: var(--text); }
+.svc-name {
+  display: block;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .svc-desc {
   display: block;
   max-width: 300px;

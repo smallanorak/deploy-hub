@@ -258,6 +258,7 @@
     detailCopyLog: $("detail-copy-log"),
     detailTitle: $("detail-title"),
     detailMeta: $("detail-meta"),
+    detailError: $("detail-error"),
     tabSteps: $("tab-steps"),
     tabLog: $("tab-log"),
     detailActions: $("detail-actions"),
@@ -594,7 +595,7 @@
       var status = u.enabled
         ? '<span class="badge st-success">启用</span>'
         : '<span class="badge st-failed">停用</span>';
-      var must = u.must_change_password ? ' <span class="muted">初始密码</span>' : "";
+      var must = u.must_change_password ? '<span class="users-note">还是初始密码</span>' : "";
       var acts;
       if (self) {
         acts = '<span class="muted">当前账号</span>';
@@ -608,10 +609,10 @@
           u.id + '" data-name="' + esc(u.username) + '">删除</button>';
       }
       return "<tr><td>" + esc(u.username) +
-        (u.display_name ? ' <span class="muted">' + esc(u.display_name) + "</span>" : "") +
+        (u.display_name ? '<span class="users-sub">' + esc(u.display_name) + "</span>" : "") +
         "</td><td>" + roleLabel(u.role) + "</td><td>" + status + must +
         "</td><td>" + (u.last_login_at ? fmtRelative(u.last_login_at) : "—") +
-        '</td><td class="users-acts">' + acts + "</td></tr>";
+        '</td><td><div class="users-acts">' + acts + "</div></td></tr>";
     }).join("");
   }
 
@@ -891,6 +892,8 @@
       // 服务列表可能比概览后到：概览里的「异常」数与「需要处理」表依赖它，
       // 这里补一次重绘，避免出现「异常 0」但下表列着一堆健康异常的矛盾画面
       if (state.summary) renderOverview();
+      // 版本视图按服务分组，同样依赖服务清单；清单晚到时补一次重绘
+      if (state.releases) renderReleases();
     } catch (e) {
       els.servicesGrid.innerHTML =
         '<tr><td colspan="9" class="empty-hint">加载失败：' + esc(e.message) + "</td></tr>";
@@ -934,6 +937,8 @@
     if (!els.releasesGroups) return;
     els.releasesGroups.innerHTML = '<tr><td colspan="5" class="empty-hint">正在加载…</td></tr>';
     try {
+      // 服务清单还没回来就先取一次，否则下面按服务拉版本会拉到空集合，页面停在空态
+      if (!state.services.length) await loadServices();
       var names = state.services.map(function (s) { return s.name; });
       var results = await Promise.all(names.map(function (n) {
         return apiFetch("GET", "/api/services/" + encodeURIComponent(n) + "/releases")
@@ -1487,26 +1492,23 @@
     tr.dataset.svc = svc.name;
 
     var last = svc.last_deploy;
-    var durHtml = "";
-    if (last && last.duration_ms) {
-      var typical = svc.typical_ms;
-      var slow = typical && last.duration_ms > typical * 1.8 && last.duration_ms - typical > 3000;
-      durHtml = ' <span class="muted' + (slow ? " dur-slow" : "") + '"' +
-        (typical ? ' title="近 5 次成功发布的中位数 ' + esc(fmtDuration(typical)) + '"' : "") +
-        ">" + esc(fmtDuration(last.duration_ms)) + "</span>";
-    }
+    // 行内只留「状态 + 多久前」，耗时和中位数放 title，列宽才收得住
+    var lastTitle = last
+      ? fmtTime(last.finished_at) +
+        (last.duration_ms ? " · 耗时 " + fmtDuration(last.duration_ms) : "") +
+        (svc.typical_ms ? " · 近 5 次中位 " + fmtDuration(svc.typical_ms) : "")
+      : "";
     var lastHtml = last
       ? statusBadge(last.status) +
-        ' <span class="muted" title="' + esc(fmtTime(last.finished_at)) + '">' +
-        esc(fmtRelative(last.finished_at)) + "</span>" + durHtml
+        ' <span class="muted" title="' + esc(lastTitle) + '">' +
+        esc(fmtRelative(last.finished_at)) + "</span>"
       : '<span class="muted">尚未发布</span>';
 
     var cur = svc.current;
     var curHtml = cur
-      ? '<code class="commit">' + esc(shortCommit(cur.commit)) + "</code>" +
-        (cur.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "") +
-        ' <span class="muted" title="' + esc(fmtTime(cur.finished_at)) + '">' +
-        esc(fmtRelative(cur.finished_at)) + "</span>"
+      ? '<code class="commit" title="' + esc(fmtTime(cur.finished_at)) + ' 上线">' +
+        esc(shortCommit(cur.commit)) + "</code>" +
+        (cur.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "")
       : '<span class="muted">未知</span>';
 
     var act = svc.active;
@@ -1522,7 +1524,7 @@
       syncHtml = '<button type="button" class="sync-tag sync-tag--behind btn-inline"' +
         ' title="远端 ' + esc(shortCommit(info.head)) + "，当前线上 " + esc(shortCommit(info.last_commit)) +
         '；点一下打开发布弹窗">' +
-        (n == null ? "有新提交" : "落后 " + esc(n) + " 个提交") + "</button>";
+        (n == null ? "有新提交" : "落后 " + esc(n)) + "</button>";
     } else if (info && info.state === "unknown") {
       syncHtml = '<span class="sync-tag sync-tag--unknown" title="' + esc(info.reason || "读不到远端") + '">远端不可读</span>';
     } else if (last && last.status === "failed") {
@@ -1544,13 +1546,15 @@
         '" role="img" aria-label="健康状态：' + hLabel + '"></span>' +
         '<span class="muted">' + esc(hLabel) + "</span>";
 
-    var tags = "";
+    // 「自动」「重构建」这类标记不占列宽，收进类型格子的 title 里
+    var tagNotes = [];
     if (svc.webhook && svc.webhook.enabled) {
-      tags += '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>';
+      tagNotes.push("已开启自动发布" + (svc.webhook.provider ? "（" + svc.webhook.provider + "）" : ""));
     }
     if (svc.weight && svc.weight > 1) {
-      tags += '<span class="tag-auto" title="占 ' + esc(svc.weight) + ' 个并发额度，同一时间只跑一个">重构建</span>';
+      tagNotes.push("占 " + svc.weight + " 个并发额度，同一时间只跑一个");
     }
+    var typeTitle = tagNotes.join(" · ");
 
     var squaresHtml = "";
     if (svc.recent && svc.recent.length) {
@@ -1582,12 +1586,13 @@
 
     tr.innerHTML =
       '<td class="col-pick">' + pickHtml + "</td>" +
-      '<td><span class="svc-name">' + esc(svc.name) + "</span>" +
+      '<td><span class="svc-name" title="' + esc(svc.name) + '">' + esc(svc.name) + "</span>" +
         '<span class="svc-desc" title="' + esc(svc.description || "") + '">' +
         esc(svc.description || "无描述") + "</span></td>" +
-      '<td class="col-type"><span class="svc-type">' +
+      '<td class="col-type"><span class="svc-type"' +
+        (typeTitle ? ' title="' + esc(typeTitle) + '"' : "") + ">" +
         (archived ? '<span class="tag-auto tag-archive">归档</span>' : typeBadge(svc.deploy_type)) +
-        tags + "</span></td>" +
+        "</span></td>" +
       '<td><span class="svc-health">' + healthHtml + "</span></td>" +
       "<td>" + syncHtml + "</td>" +
       '<td class="col-cur">' + curHtml + "</td>" +
@@ -2557,6 +2562,10 @@
     els.detailClose.focus();
     els.detailTitle.textContent = "发布详情";
     els.detailMeta.innerHTML = "加载中…";
+    if (els.detailError) {
+      els.detailError.textContent = "";
+      els.detailError.hidden = true;
+    }
     els.tabSteps.innerHTML = "";
     els.tabLog.textContent = "";
     els.detailActions.hidden = true;
@@ -2565,18 +2574,21 @@
       var d = await apiFetch("GET", "/api/deploys/" + encodeURIComponent(deployId));
       els.detailTitle.textContent = "发布 · " + d.service_name;
       els.detailMeta.innerHTML =
+        "<span>" + statusBadge(d.status) + "</span>" +
         '<span>ID：<code>' + esc(d.id) + "</code></span>" +
         '<span>分支：<b>' + esc(d.branch || "—") + "</b></span>" +
         '<span>触发：' + esc(d.trigger || "—") + "</span>" +
         (d.trigger_actor ? "<span>操作人：<b>" + esc(d.trigger_actor) + "</b></span>" : "") +
         (d.mode === "rollback" ? '<span class="tag-auto">回滚</span>' : "") +
-        "<span>" + statusBadge(d.status) + "</span>" +
         '<span>Commit：<code>' + esc(shortCommit(d.commit)) + "</code></span>" +
         '<span>耗时：' + esc(fmtDuration(d.duration_ms)) + "</span>" +
         '<span>开始：' + esc(fmtTime(d.started_at || d.queued_at)) + "</span>" +
         '<span>结束：' + esc(fmtTime(d.finished_at)) + "</span>" +
-        (d.artifact ? '<span>产物：<code>' + esc(d.artifact) + "</code></span>" : "") +
-        (d.error ? '<span class="err-cell">错误：' + esc(d.error) + "</span>" : "");
+        (d.artifact ? '<span>产物：<code>' + esc(d.artifact) + "</code></span>" : "");
+      if (els.detailError) {
+        els.detailError.textContent = d.error ? "错误：" + d.error : "";
+        els.detailError.hidden = !d.error;
+      }
       renderDetailActions(d);
       renderSteps(els.tabSteps, d.steps || []);
       // 日志
