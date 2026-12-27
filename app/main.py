@@ -88,6 +88,44 @@ _branch_cache: dict[str, tuple[float, list[str]]] = {}
 # 一次 Maven 全量编译能刷出几十 MB 日志，整文件读进内存再回给浏览器会打爆进程
 LOG_TAIL_LINES = 5000
 LOG_TAIL_BYTES = 2_000_000
+LOG_STAGE_RE = re.compile(r"^\[([a-z][a-z0-9]*)\]")
+LOG_ERROR_RE = re.compile(r"^\[error\]|Exception|Traceback|失败|ERROR|FATAL|command failed", re.I)
+
+
+def _parse_stage_list(value: str | None) -> set[str]:
+    if not value:
+        return set()
+    return {p.strip().lower() for p in value.split(",") if p.strip()}
+
+
+def _filter_log_lines(lines: list[str], q: str | None = None,
+                      stages: set[str] | None = None, errors_only: bool = False,
+                      tail: int | None = None) -> tuple[list[str], int]:
+    """在已读尾部行上做关键字 / 阶段 / 错误 / 尾部行数过滤，返回 (过滤后行, 命中数)。
+
+    多条件之间为 AND；阶段多值、错误正则内部为 OR。空参数不过滤。
+    """
+    q_norm = (q or "").strip().lower()
+    stages = stages or set()
+    out: list[str] = []
+    for line in lines:
+        if q_norm and q_norm not in line.lower():
+            continue
+        if stages:
+            m = LOG_STAGE_RE.match(line)
+            if not m or m.group(1) not in stages:
+                continue
+        if errors_only and not LOG_ERROR_RE.search(line):
+            continue
+        out.append(line)
+    if tail:
+        try:
+            n = int(tail)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            out = out[-n:]
+    return out, len(out)
 
 
 def _stream_slice(lines: list[str], truncated: bool, skip: int) -> list[str]:
@@ -709,7 +747,9 @@ def _slice_log_lines(lines: list[str], offset: int) -> tuple[list[str], int]:
 
 
 @app.get("/api/deploys/{deploy_id}/log")
-def deploy_log(deploy_id: str, offset: int = 0, _: User = Depends(VIEWER)):
+def deploy_log(deploy_id: str, offset: int = 0, q: str | None = None,
+               stage: str | None = None, errors: str | None = None,
+               tail: str | None = None, _: User = Depends(VIEWER)):
     row = db.get_deploy(deploy_id)
     if not row:
         raise HTTPException(404, "发布记录不存在")
@@ -717,23 +757,42 @@ def deploy_log(deploy_id: str, offset: int = 0, _: User = Depends(VIEWER)):
     if not path.exists():
         raise HTTPException(404, "日志不存在")
     lines, truncated = _read_log_tail(path)
+    raw_total = len(lines)
+
+    stages = _parse_stage_list(stage)
+    errors_only = (errors or "").strip().lower() in ("1", "true")
+    try:
+        tail_n = int(tail) if tail else None
+    except (TypeError, ValueError):
+        tail_n = None
+    has_filter = bool((q or "").strip()) or bool(stages) or errors_only or (tail_n and tail_n > 0)
+
+    if has_filter:
+        # 带任一过滤条件视为重查命中结果，忽略 offset，返回过滤后尾部全量
+        lines, matched = _filter_log_lines(lines, q=q, stages=stages,
+                                           errors_only=errors_only, tail=tail_n)
+        tail_lines, start = lines, 0
+    else:
+        lines, matched = _filter_log_lines(lines)
+        tail_lines, start = _slice_log_lines(lines, offset)
+
     if truncated:
-        lines = [f"（日志过长，仅显示最后 {LOG_TAIL_LINES} 行）", *lines]
-    total = len(lines)
-    # offset = 前端已渲染的行数：断线重连/降级轮询时只要增量，避免整段重刷
-    tail, start = _slice_log_lines(lines, offset)
-    body = "\n".join(tail)
+        tail_lines = [f"（日志过长，仅显示最后 {LOG_TAIL_LINES} 行）", *tail_lines]
+    body = "\n".join(tail_lines)
     return PlainTextResponse(body + ("\n" if body else ""),
                              media_type="text/plain; charset=utf-8",
                              headers={
                                  "X-Log-Truncated": "1" if truncated else "0",
-                                 "X-Log-Total": str(total),
+                                 "X-Log-Total": str(raw_total),
+                                 "X-Log-Matched": str(matched),
                                  "X-Log-Offset": str(start),
                              })
 
 
 @app.get("/api/deploys/{deploy_id}/stream")
-async def deploy_stream(deploy_id: str, offset: int = 0, _: User = Depends(VIEWER)):
+async def deploy_stream(deploy_id: str, offset: int = 0, q: str | None = None,
+                        stage: str | None = None, errors: str | None = None,
+                        tail: str | None = None, _: User = Depends(VIEWER)):
     import json
 
     row = db.get_deploy(deploy_id)
@@ -746,6 +805,14 @@ async def deploy_stream(deploy_id: str, offset: int = 0, _: User = Depends(VIEWE
     skip = max(0, offset)
     path = db.log_path(deploy_id)
 
+    stages = _parse_stage_list(stage)
+    errors_only = (errors or "").strip().lower() in ("1", "true")
+    try:
+        tail_n = int(tail) if tail else None
+    except (TypeError, ValueError):
+        tail_n = None
+    has_filter = bool((q or "").strip()) or bool(stages) or errors_only or (tail_n and tail_n > 0)
+
     def replay_lines() -> list[str]:
         """按 offset 切出需要补发的行；读盘失败就当没有日志。"""
         if not path.exists():
@@ -754,6 +821,10 @@ async def deploy_stream(deploy_id: str, offset: int = 0, _: User = Depends(VIEWE
             lines, truncated = _read_log_tail(path)
         except OSError:
             return []
+        if has_filter:
+            lines, _ = _filter_log_lines(lines, q=q, stages=stages,
+                                         errors_only=errors_only, tail=tail_n)
+            return lines
         return _stream_slice(lines, truncated, skip)
 
     async def gen():
