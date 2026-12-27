@@ -75,12 +75,19 @@ chmod 600 .env
 编辑 `/opt/deploy-hub/.env`（600 权限）：
 
 ```ini
-DEPLOY_HUB_TOKEN=<自己生成的长随机串，务必设置>
+DEPLOY_HUB_TOKEN=<自己生成的长随机串，脚本 / CI 用，务必设置>
 DEPLOY_HUB_HOST=127.0.0.1
 DEPLOY_HUB_PORT=9900
 # 可选：并发发布数，默认 1；调 2+ 后不同服务并行，同一服务仍串行
 DEPLOY_HUB_MAX_PARALLEL=1
+
+# 账号密码登录的首次种子：库里一个账号都没有时按下面三行建号，之后不再覆盖
+DEPLOY_HUB_ADMIN_USER=admin
+DEPLOY_HUB_ADMIN_PASSWORD=<自己生成的长随机串，登录后到页面改掉>
+DEPLOY_HUB_DEV_USERS=dev1:<口令>,dev2:<口令>
 ```
+
+账号种子只在首次启动（`hub_user` 表为空）时生效：配了就按配置建 1 个管理员 + N 个开发账户（`operator`）；`DEPLOY_HUB_ADMIN_PASSWORD` 留空则生成临时口令打到启动日志并置「必须改密」。角色、会话与口令策略见 [账号登录与用户管理](LOGIN.md)。`DEPLOY_HUB_TOKEN` 继续作为机器入口，角色等同 admin。
 
 `config/services.local.yaml` 用于覆盖/补充真实服务（git 已 ignore），不要把密钥写进 `services.yaml`。
 
@@ -113,7 +120,7 @@ server:
       when: [fail, rollback]
 ```
 
-`DEPLOY_HUB_TOKEN` 仍保留，角色等同 admin，作为应急入口；配了 `users` 后每个人用自己的令牌登录，页面上会显示「名字 · 角色」。
+`DEPLOY_HUB_TOKEN` 仍保留，角色等同 admin，作为应急入口；配了 `users` 后每个人用自己的令牌登录，页面上会显示「名字 · 角色」。0.4.0 起人也可以直接用账号密码登录（见 [账号登录与用户管理](LOGIN.md)），令牌继续留给脚本与应急入口。
 
 配好 `notify_channels` 后，别等第一次发布失败才知道地址写错：用 admin 令牌登录，点顶栏「通知自检」，它会逐个渠道发一条测试消息，列出是否送达、HTTP 码、耗时和失败原因（飞书/钉钉地址写错时 HTTP 仍是 200，只有响应体 `code` 非 0，自检会把这种情况判为失败）。命令行等价写法：
 
