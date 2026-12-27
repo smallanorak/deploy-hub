@@ -80,8 +80,8 @@
 |---|---|
 | 首次上线 | `git push` 双推 `c07e191` → `hub-update`：`4eb8c55 → c07e191`，健康检查通过 |
 | 修复上线 | 双推 `64447c0` → `hub-update`：`c07e191 → 64447c0`，健康检查通过 |
-| 缺陷修复上线 | 双推遗留闭环提交 → `hub-update`，健康检查通过；线上 `releases` 开始对 jar/static 返回 `available` |
-| 线上冒烟 | `/hub/` 返回 200；首页含四 Tab 导航与 pane 容器；`app.js` 含 `ROLE_LABEL`、中文角色名、`switchTab`、`renderReleases`；`releases` 接口对历史已被轮转清理的版本返回 `available=false` |
+| 遗留闭环上线 | 双推 `05268b2` → `hub-update`：`45057db → 05268b2`，健康检查通过，`/api/meta` 版本 0.4.1 |
+| 线上冒烟 | `/hub/` 返回 200；首页含四 Tab 导航与 pane 容器；`app.js` 含 `ROLE_LABEL`、中文角色名（右上角 `admin · 管理员`）、`switchTab`、`renderReleases`；构建结果页 13 个服务分组共 46 条历史版本返回 `available=false`，页面均显示「产物已清理」+ 禁用按钮 |
 
 ## 8. 结论
 
