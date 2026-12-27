@@ -1203,7 +1203,7 @@
       els.servicesGrid.innerHTML = state.onlyBehind
         ? '<p class="empty-hint">所有服务都跟远端一致，没有待发布的提交。点概览条「有更新」可取消筛选。</p>'
         : state.onlyUnhealthy
-          ? '<p class="empty-hint">当前没有健康探测异常的服务。点概览条「个异常」可取消筛选。</p>'
+          ? '<p class="empty-hint">当前没有健康探测异常的服务。点概览条「异常」可取消筛选。</p>'
           : '<p class="empty-hint">没有匹配「' + esc(kw) + "」的服务，换个关键字或清空过滤再看看</p>";
       return;
     }
@@ -2585,12 +2585,15 @@ function findService(name) {
     // 概览条：数字即入口，跳转到对应分区并设好筛选
     els.ovBehind.addEventListener("click", function () {
       state.onlyBehind = !state.onlyBehind;
+      // 两个只看筛选互斥：同时打开会得到空集，空态文案也会指错方向
+      if (state.onlyBehind) state.onlyUnhealthy = false;
       renderOverview();
       switchTab("projects");
       renderServices();
     });
     els.ovUnhealthy.addEventListener("click", function () {
       state.onlyUnhealthy = !state.onlyUnhealthy;
+      if (state.onlyUnhealthy) state.onlyBehind = false;
       renderOverview();
       switchTab("projects");
       renderServices();
