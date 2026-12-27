@@ -110,8 +110,8 @@ services:
       interval_sec: 5
       timeout_sec: 90
 
-  # ---------- 2. liteerp：Spring Boot jar + systemd 裸跑 ----------
-  - name: liteerp
+  # ---------- 2. lite-erp：Spring Boot jar + systemd 裸跑 ----------
+  - name: lite-erp
     description: "开源 ERP（Spring Boot 3.3.5 / JDK17，jar 裸跑 systemd）"
     enabled: true
     executor: local
