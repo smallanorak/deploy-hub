@@ -1306,6 +1306,12 @@
       if (els.ovAttentionNote) els.ovAttentionNote.textContent = "";
       return;
     }
+    if (!state.summary) {
+      // 与远端比对的同步信息还没回来，此时只能说「在核对」，不能替它下「都一致」的结论
+      els.ovAttention.innerHTML = '<tr><td colspan="5" class="empty-hint">正在核对与远端的同步状态…</td></tr>';
+      if (els.ovAttentionNote) els.ovAttentionNote.textContent = "";
+      return;
+    }
     var rows = [];
     state.services.forEach(function (svc) {
       if (svc.archived || svc.enabled === false) return;
