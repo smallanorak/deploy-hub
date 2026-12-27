@@ -2415,7 +2415,6 @@
       var modeTag = d.mode === "rollback" ? ' <span class="tag-auto">回滚</span>' : "";
       tr.innerHTML =
         '<td class="cell-time" data-label="时间" title="' + esc(fmtTime(d.started_at || d.queued_at)) + '">' +
-          '<span class="t-date">' + esc(fmtDate(d.started_at || d.queued_at)) + "</span>" +
           '<span class="t-clock">' + esc(fmtClock(d.started_at || d.queued_at)) + "</span>" +
         "</td>" +
         '<td class="cell-service" data-label="服务">' + esc(d.service_name) + "</td>" +
