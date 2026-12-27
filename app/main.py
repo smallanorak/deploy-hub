@@ -332,7 +332,7 @@ def auth_login(body: LoginBody, request: Request):
                      (body.username or "").strip(), exc.message, ip)
         raise HTTPException(exc.status, exc.message)
     db.add_audit(out["user"]["name"], "auth.login", out["user"]["name"],
-                 f"角色 {out['user']['role']}", ip)
+                 f"以{users.role_label(out['user']['role'])}身份登录", ip)
     return out
 
 
@@ -370,7 +370,7 @@ def api_create_user(body: UserCreateBody, request: Request, user: User = Depends
     except users.UserError as exc:
         raise HTTPException(exc.status, exc.message)
     db.add_audit(user.name, "user.create", created["username"],
-                 f"角色 {created['role']}", client_ip(request))
+                 f"角色 {users.role_label(created['role'])}", client_ip(request))
     return created
 
 
@@ -386,7 +386,8 @@ def api_patch_user(uid: int, body: UserPatchBody, request: Request,
     except users.UserError as exc:
         raise HTTPException(exc.status, exc.message)
     actions = [name for name, value in (
-        ("角色", body.role), ("启用状态", body.enabled),
+        ("角色", users.role_label(body.role) if body.role is not None else None),
+        ("启用状态", body.enabled),
         ("显示名", body.display_name), ("重置密码", body.password)) if value is not None]
     db.add_audit(user.name, "user.update", updated["username"],
                  "、".join(actions) or "无变更", client_ip(request))
@@ -404,7 +405,7 @@ def api_delete_user(uid: int, request: Request, user: User = Depends(ADMIN)):
     except users.UserError as exc:
         raise HTTPException(exc.status, exc.message)
     db.add_audit(user.name, "user.delete", target["username"],
-                 f"角色 {target['role']}", client_ip(request))
+                 f"角色 {users.role_label(target['role'])}", client_ip(request))
     return {"ok": True}
 
 

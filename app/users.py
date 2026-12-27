@@ -26,6 +26,12 @@ from . import db
 
 ROLES = ("admin", "operator")
 DEFAULT_ROLE = "operator"
+ROLE_LABELS = {"admin": "管理员", "operator": "开发账户", "viewer": "只读"}
+
+
+def role_label(role: str | None) -> str:
+    """角色中文名，给审计日志和界面用；未知角色原样返回。"""
+    return ROLE_LABELS.get(str(role or ""), str(role or ""))
 
 PBKDF2_ITER = 200_000
 PASSWORD_MIN = 8
