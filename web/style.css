@@ -605,6 +605,19 @@ button.sync-tag:hover { filter: brightness(0.97); }
 .st-pending { color: var(--pending); background: var(--pending-bg); }
 .st-cancelled { color: var(--cancelled); background: var(--cancelled-bg); }
 
+.health-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 auto;
+}
+.health--healthy { background: var(--success); }
+.health--degraded { background: var(--failed); }
+.health--unknown { background: var(--pending); }
+
+.ov-item--unhealthy.is-hot .ov-num { color: var(--failed); }
+
 .badge.type { font-family: var(--font-mono); font-weight: 400; }
 .type-jar { color: #1e40af; background: var(--primary-soft); }
 .type-docker { color: #0e7490; background: #e3f4f8; }

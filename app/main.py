@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, db, events, guard, notify, preview, service_store, webhook
+from . import auth, db, events, guard, health, notify, preview, service_store, webhook
 from . import __version__
 from .auth import User, client_ip, require, resolve
 from .executor import terminate_all
@@ -228,8 +228,11 @@ def me(user: User = Depends(VIEWER)):
 
 @app.get("/api/services")
 def list_services(_: User = Depends(VIEWER)):
+    svcs = settings.services
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        healths = list(pool.map(health.probe_cached, svcs))
     out = []
-    for svc in settings.services:
+    for svc, hstat in zip(svcs, healths):
         last = db.last_deploy(svc["name"])
         active = db.active_deploy_for(svc["name"])
         current = db.current_release(svc["name"])
@@ -247,6 +250,7 @@ def list_services(_: User = Depends(VIEWER)):
             "weight": runner.service_weight(svc),
             "git_url": (svc.get("git") or {}).get("url"),
             "branch": (svc.get("git") or {}).get("branch"),
+            "health": hstat,
             "webhook": {
                 "enabled": webhook.enabled(svc),
                 "provider": webhook.provider(svc) if webhook.enabled(svc) else None,
@@ -419,6 +423,7 @@ def reload_config(request: Request, user: User = Depends(ADMIN)):
         settings.reload()
     except Exception as exc:  # YAML 写坏时不要打挂进程
         raise HTTPException(422, f"重新加载失败：{exc}")
+    health.clear_cache()
     _audit(request, user, "config.reload")
     return {"services_count": len(settings.services),
             "names": [s.get("name") for s in settings.services]}

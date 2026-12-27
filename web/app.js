@@ -68,6 +68,7 @@
     historyRange: "",      // "" | "today" | "week"，对应工具栏两个时间 chip
     serviceFilter: "",     // 服务列表过滤词（名称 / 分组 / 描述）
     onlyBehind: false,     // 概览条「有更新」点开后只看落后远端的服务
+    onlyUnhealthy: false,  // 只看健康状态异常（degraded）的服务
     summary: null,         // /api/summary：每个服务 vs 远端最新提交
     picked: {},            // 批量发布勾选的服务名 → true
     metrics: null,          // /api/metrics：近 7 天成功率与 P50/P95
@@ -139,6 +140,8 @@
     ovTotalNum: $("ov-total-num"),
     ovBehind: $("ov-behind"),
     ovBehindNum: $("ov-behind-num"),
+    ovUnhealthy: $("ov-unhealthy"),
+    ovUnhealthyNum: $("ov-unhealthy-num"),
     ovFail: $("ov-fail"),
     ovFailNum: $("ov-fail-num"),
     ovQueue: $("ov-queue"),
@@ -708,6 +711,12 @@
     els.ovQueueNum.textContent = (c.queue_len || 0) + "/" + (c.max_parallel || 1);
     els.ovBehind.classList.toggle("is-on", state.onlyBehind);
     els.ovBehind.classList.toggle("is-hot", (c.behind || 0) > 0);
+    var unhealthy = state.services.filter(function (s) {
+      return s.health && s.health.state === "degraded";
+    }).length;
+    els.ovUnhealthyNum.textContent = unhealthy;
+    els.ovUnhealthy.classList.toggle("is-on", state.onlyUnhealthy);
+    els.ovUnhealthy.classList.toggle("is-hot", unhealthy > 0);
     els.ovFail.classList.toggle("is-hot", (c.failures_24h || 0) > 0);
     els.ovRefresh.textContent = "更新于 " + fmtRelative(state.summary.generated_at);
   }
@@ -743,12 +752,17 @@
         var info = syncOf(svc.name);
         if (!info || info.state !== "behind") return false;
       }
+      if (state.onlyUnhealthy) {
+        var hstate = svc.health && svc.health.state;
+        if (hstate !== "degraded") return false;
+      }
       return serviceMatches(svc, kw);
     });
     if (els.serviceCount) {
       var bits = [];
       if (kw) bits.push(list.length + " / " + all.length);
       if (state.onlyBehind) bits.push("只看有更新");
+      if (state.onlyUnhealthy) bits.push("只看异常");
       els.serviceCount.textContent = bits.join(" · ");
     }
 
@@ -756,7 +770,9 @@
     if (!list.length) {
       els.servicesGrid.innerHTML = state.onlyBehind
         ? '<p class="empty-hint">所有服务都跟远端一致，没有待发布的提交。点概览条「有更新」可取消筛选。</p>'
-        : '<p class="empty-hint">没有匹配「' + esc(kw) + "」的服务，换个关键字或清空过滤再看看</p>";
+        : state.onlyUnhealthy
+          ? '<p class="empty-hint">当前没有健康探测异常的服务。点概览条「个异常」可取消筛选。</p>'
+          : '<p class="empty-hint">没有匹配「' + esc(kw) + "」的服务，换个关键字或清空过滤再看看</p>";
       return;
     }
 
@@ -838,6 +854,13 @@
     var autoTag = (svc.webhook && svc.webhook.enabled)
       ? '<span class="tag-auto" title="已开启自动发布（' + esc(svc.webhook.provider || "") + '）">自动</span>'
       : "";
+
+    var h = svc.health || {};
+    var hLabel = { healthy: "在线", degraded: "异常", unknown: "未知" }[h.state] || "未知";
+    var hTitle = esc(h.state ? (hLabel + " · " + (h.detail || "")) : "未探测") +
+      (h.checked_at ? " · " + esc(fmtRelative(h.checked_at)) : "");
+    var healthHtml = '<span class="health-dot health--' + esc(h.state || "unknown") +
+      '" title="' + hTitle + '" role="img" aria-label="健康状态：' + hLabel + '"></span>';
     // 重构建服务（weight>1）占多个并发额度，标出来避免"为什么它不能和其它构建同时跑"的疑问
     var weightTag = (svc.weight && svc.weight > 1)
       ? '<span class="tag-auto" title="占 ' + esc(svc.weight) + ' 个并发额度，同一时间只跑一个">重构建</span>'
@@ -907,7 +930,7 @@
             ' aria-label="选择 ' + esc(svc.name) + ' 用于批量发布"></label>'
           : "") +
         '<h3 class="card-title" title="' + esc(svc.name) + '">' + esc(svc.name) + "</h3>" +
-        '<span class="card-badges">' + syncHtml + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
+        '<span class="card-badges">' + healthHtml + syncHtml + autoTag + weightTag + typeBadge(svc.deploy_type) + "</span>" +
       "</div>" +
       '<p class="card-desc">' + esc(svc.description || "无描述") + "</p>" +
       '<p class="card-facts muted">' +
@@ -2101,8 +2124,14 @@ function findService(name) {
       renderOverview();
       renderServices();
     });
+    els.ovUnhealthy.addEventListener("click", function () {
+      state.onlyUnhealthy = !state.onlyUnhealthy;
+      renderOverview();
+      renderServices();
+    });
     els.ovTotal.addEventListener("click", function () {
       state.onlyBehind = false;
+      state.onlyUnhealthy = false;
       state.serviceFilter = "";
       els.serviceQ.value = "";
       renderOverview();
