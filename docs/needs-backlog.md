@@ -60,9 +60,9 @@
 - 已落地：三个服务已补 `mirror_url`（Gitee 对应仓）+ `allow_mirror_fallback: true`，reload 后进程内解析确认；两个 Gitee 镜像仓 main 与 GitHub 同 sha。
 - 备注：纯配置修复，未改代码；Gitee 主源条目兜底镜像优先级低，暂不处理。
 
-**N1 服务健康总览（已开发，待上线）**
+**N1 服务健康总览（已上线 0.3.1）**
 - 需求：新增聚合探测，给出每个服务当前健康状态（Healthy / Degraded / Unknown）；探测项含端口 LISTEN、systemd 单元 active、最近一次健康检查结果；卡片右上角状态点，与"最近发布结果"区分开。
-- 落地：`app/health.py` 探测与缓存；`/api/services` 并入 `health` 字段；卡片状态点 + 概览条"异常"计数与筛选；10 条单测覆盖探测归类、单元判定、缓存与接口字段，全量 186 单测通过。
+- 落地：`app/health.py` 探测与缓存；`/api/services` 并入 `health` 字段；卡片状态点 + 概览条"异常"计数与筛选；10 条单测覆盖探测归类、单元判定、缓存与接口字段，全量 186 单测通过。线上 12 条目复核：11 healthy、1 unknown（归档占位）、0 degraded。
 
 **N2 日志后端过滤**
 - 需求：`/log` 与 SSE 回放支持后端关键字 `grep`、阶段过滤、`tail=N`；命中计数与截断提示由后端返回。
