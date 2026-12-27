@@ -24,7 +24,9 @@ from .settings import settings
 ROLE_ORDER = {"viewer": 1, "operator": 2, "admin": 3}
 _ROLES_ALL = ("viewer", "operator", "admin")
 
-# 令牌爆破和审计表膨胀的兜底：同 IP 5 分钟内失败 30 次，锁 5 分钟
+# 令牌爆破和审计表膨胀的兜底：同 IP 5 分钟内「带错令牌」30 次，锁 5 分钟。
+# 只统计带了 Bearer 且校验不通过的请求：浏览器没填令牌时的正常轮询、探活、健康检查
+# 都不算爆破，否则打开页面刷新几轮就能把自己锁在门外。
 FAIL_WINDOW = 300.0
 FAIL_LIMIT = 30
 BLOCK_SECONDS = 300.0
@@ -102,22 +104,35 @@ def _match(token: str) -> User | None:
     return None
 
 
+_UNAUTHORIZED = "无效或缺失的访问令牌"
+
+
 def resolve(request: Request) -> User:
     if not auth_required():
         return User("anonymous", "admin")
     ip = client_ip(request)
+    header = request.headers.get("authorization", "")
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+
+    # 先校验令牌：带上正确令牌一律放行，不受限流影响。
+    # 否则一旦被其他错误尝试锁住，正确令牌也会被 429 挡在门外，人再想恢复只能干等。
+    user = _match(token) if token else None
+    if user:
+        with _fail_lock:
+            _fails.pop(ip, None)
+        return user
+
+    # 没带令牌是「还没登录」，不是爆破，只回 401、不计失败：
+    # 前端在令牌框为空时会持续轮询服务列表和发布历史，计数会让页面自己把访客锁死。
+    if not token:
+        raise HTTPException(401, _UNAUTHORIZED)
+
+    # 带了令牌但不匹配才算爆破特征：已锁就直接 429（锁定期间不再累计，避免锁被无限续期）。
     if _throttled(ip):
         raise HTTPException(429, "令牌错误次数过多，请稍后再试",
                             headers={"Retry-After": str(int(BLOCK_SECONDS))})
-    header = request.headers.get("authorization", "")
-    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-    user = _match(token)
-    if not user:
-        _record_failure(ip)
-        raise HTTPException(401, "无效或缺失的访问令牌")
-    with _fail_lock:
-        _fails.pop(ip, None)
-    return user
+    _record_failure(ip)
+    raise HTTPException(401, _UNAUTHORIZED)
 
 
 def require(*roles: str):

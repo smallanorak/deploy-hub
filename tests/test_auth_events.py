@@ -75,9 +75,11 @@ class _Peer:
 
 
 class _IpReq:
-    def __init__(self, peer: str, xff: str = "") -> None:
+    def __init__(self, peer: str, xff: str = "", token: str | None = None) -> None:
         self.client = _Peer(peer)
         self.headers = {"x-forwarded-for": xff} if xff else {}
+        if token is not None:
+            self.headers["authorization"] = f"Bearer {token}"
 
 
 class ClientIpCase(unittest.TestCase):
@@ -108,23 +110,41 @@ class ThrottleCase(unittest.TestCase):
         auth.reset_throttle()
 
     def test_repeated_failures_get_throttled(self):
-        req = _IpReq("198.51.100.9")
         for _ in range(auth.FAIL_LIMIT):
             with self.assertRaises(HTTPException) as ctx:
-                auth.resolve(req)
+                auth.resolve(_IpReq("198.51.100.9", token="bad"))
             self.assertEqual(ctx.exception.status_code, 401)
         with self.assertRaises(HTTPException) as ctx:
-            auth.resolve(req)
+            auth.resolve(_IpReq("198.51.100.9", token="bad"))
         self.assertEqual(ctx.exception.status_code, 429)
 
     def test_other_ip_not_affected(self):
         for _ in range(auth.FAIL_LIMIT):
             with self.assertRaises(HTTPException):
-                auth.resolve(_IpReq("198.51.100.9"))
+                auth.resolve(_IpReq("198.51.100.9", token="bad"))
         # 换一个 IP 仍可正常鉴权
-        req = _IpReq("203.0.113.1")
-        req.headers = {"authorization": "Bearer good"}
+        req = _IpReq("203.0.113.1", token="good")
         self.assertEqual(auth.resolve(req).name, "ops")
+
+    def test_anonymous_requests_never_get_locked(self):
+        """没带令牌不算爆破：前端空令牌轮询多少次都只回 401，不能把自己锁成 429。"""
+        for _ in range(auth.FAIL_LIMIT * 3):
+            with self.assertRaises(HTTPException) as ctx:
+                auth.resolve(_IpReq("198.51.100.20"))
+            self.assertEqual(ctx.exception.status_code, 401)
+        self.assertNotIn("198.51.100.20", auth._fails)
+
+    def test_correct_token_passes_through_lock(self):
+        """被错误尝试锁住后，拿到正确令牌应立刻放行，而不是跟着干等 5 分钟。"""
+        for _ in range(auth.FAIL_LIMIT):
+            with self.assertRaises(HTTPException):
+                auth.resolve(_IpReq("198.51.100.21", token="bad"))
+        with self.assertRaises(HTTPException) as ctx:
+            auth.resolve(_IpReq("198.51.100.21", token="bad"))
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(auth.resolve(_IpReq("198.51.100.21", token="good")).name, "ops")
+        # 放行后失败计数清零，后续不会再被上一轮的失败拖累
+        self.assertNotIn("198.51.100.21", auth._fails)
 
 
 class EventCase(unittest.IsolatedAsyncioTestCase):
