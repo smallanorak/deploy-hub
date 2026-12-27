@@ -13,9 +13,9 @@
     cancelled:  { label: "已取消", cls: "st-cancelled" }
   };
   var TYPE_META = {
-    jar:    { label: "jar",    cls: "type-jar" },
-    docker: { label: "docker", cls: "type-docker" },
-    static: { label: "static", cls: "type-static" }
+    jar:    { label: "JAR",    cls: "type-jar" },
+    docker: { label: "Docker", cls: "type-docker" },
+    static: { label: "静态",   cls: "type-static" }
   };
   var STEP_ORDER = ["checkout", "preflight", "build", "deploy", "healthcheck", "rollback", "cleanup"];
 
@@ -1224,7 +1224,21 @@
   }
 
   function renderOverview() {
-    if (!els.overview || !state.summary) return;
+    if (!els.overview) return;
+    els.overview.hidden = false;
+    if (!state.summary) {
+      // 概览数据未到时先占位，避免首屏出现一段空白
+      els.ovTotalNum.textContent = "—";
+      els.ovBehindNum.textContent = "—";
+      els.ovFailNum.textContent = "—";
+      els.ovQueueNum.textContent = "—";
+      els.ovUnhealthyNum.textContent = "—";
+      if (els.ovRateNum) els.ovRateNum.textContent = "…";
+      els.ovRefresh.textContent = "正在加载…";
+      renderAttention();
+      renderRecentRuns();
+      return;
+    }
     var c = state.summary.counts || {};
     els.overview.hidden = false;
     els.ovTotalNum.textContent = c.total || 0;
@@ -1303,7 +1317,7 @@
       return '<tr class="attn-row" data-svc="' + esc(svc.name) + '">' +
         '<td><span class="svc-name">' + esc(svc.name) + "</span></td>" +
         '<td>' + esc(r.text) + "</td>" +
-        "<td>" + curHtml + "</td>" +
+        '<td class="col-cur">' + curHtml + "</td>" +
         "<td>" + lastHtml + "</td>" +
         '<td class="col-act">' + act + "</td></tr>";
     }).join("");
@@ -1549,8 +1563,8 @@
         tags + "</span></td>" +
       '<td><span class="svc-health">' + healthHtml + "</span></td>" +
       "<td>" + syncHtml + "</td>" +
-      "<td>" + curHtml + "</td>" +
-      "<td>" + lastHtml + "</td>" +
+      '<td class="col-cur">' + curHtml + "</td>" +
+      '<td class="col-last">' + lastHtml + "</td>" +
       '<td class="col-squares">' + squaresHtml + "</td>" +
       '<td class="col-act"><span class="svc-acts">' + acts + "</span></td>";
 
@@ -3162,6 +3176,8 @@ function findService(name) {
   async function init() {
     applyTokenFromUrl();
     bindEvents();
+    // 服务与远端同步都要等接口，先把概览以占位形式铺出来，避免首屏一段空白
+    renderOverview();
     await loadMeta();
     await loadServices();
     await loadHistory();
@@ -3181,3 +3197,4 @@ function findService(name) {
 
   init();
 })();
+
