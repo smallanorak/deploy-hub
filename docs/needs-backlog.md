@@ -85,6 +85,7 @@
 - 现状依据：线上 5 个 jar 每次全量 Maven 打包、4 个静态前端每次全量 `npm ci`，典型构建 16~31 秒；单机 3.7G 内存下重构建并行受 `weight` 限制。
 - 验收要点：缓存命中/未命中日志可辨；脏构建可通过关闭缓存复现；孤儿缓存目录纳入 cleanup 清理。
 - 落地（0.3.4）：新增 `app/build_cache.py`（prepare/persist/prune + 锁哈希/slug/越界校验）；`runner._build` 执行命令前还原、成功后回写，失败/取消不回写；cleanup 阶段清理孤儿缓存目录；`service_store` 校验 `cache_dirs` 为字符串列表且不得越界、`cache_disable` 为布尔。Maven 本地仓库维持全局 `~/.m2` 共享，不纳入服务级缓存。12 条台账用例全部通过，全量 216 单测通过（1 skip）。
+- 线上复核（0.3.4）：进程已加载新版本，12 条清单校验正常；4 个静态前端（liteerp-web、tcm-clinic-web、faq-console、reading-admin）已配置 `cache_dirs`（liteerp-web 为 `lite-erp-web/node_modules`，其余为 `node_modules`），5 个 Maven jar 与 3 个静态跳过条目不配缓存；`.cache` 目录在首次前端构建后生成，孤儿缓存由 cleanup 回收。
 
 **N5 取消/回滚交互统一**
 - 需求：原生 `confirm()` 替换为页面自定义二次确认弹窗，写明将覆盖当前版本/撤销的任务；危险操作红色口径与现有 `btn-danger` 一致。
