@@ -136,8 +136,8 @@ server:
 | GET | `/api/deploys?limit=20&offset=0&service=&status=&q=&since=&until=` | 历史记录，按时间倒序分页；`limit` 上限 200；`status` 取 `queued/running/success/failed/cancelled`；`q` 匹配 commit/触发方式/操作人/服务名；`since`、`until` 为 ISO 时间闭区间 |
 | GET | `/api/deploys/{id}` | 发布详情 + 步骤时间线 |
 | GET | `/api/services/{name}/preview?branch=main` | 发布前变更预览：上次成功发布到远端最新提交的提交列表（最多 20 条）、改动文件数与增删行，另带 `files`（`[{status,path}]`，状态为 git 的 A/M/D/R/C/T，最多 20 条）与 `files_truncated`；取不到时返回 `available:false` + 中文 `reason`，不阻塞发布 |
-| GET | `/api/deploys/{id}/log?offset=N` | 日志纯文本；带 `offset`（已渲染行数）时只返增量，响应头 `X-Log-Total` / `X-Log-Offset` / `X-Log-Truncated` 便于前端对齐 |
-| GET | `/api/deploys/{id}/stream?offset=N` | SSE：`line` / `commit` / `step` / `done` / `failed`。任务已结束时整段回放日志后收尾；`offset` 为前端已回填的行数，后端只补后面的行，避免界面出现重复日志 |
+| GET | `/api/deploys/{id}/log?offset=N` | 日志纯文本；带 `offset`（已渲染行数）时只返增量。可选过滤参数：`q` 关键字（小写子串、忽略大小写）、`stage` 阶段标签（逗号分隔多值，行首 `[stage]` 命中任一）、`errors=1` 只留错误行、`tail=N` 过滤后只取最后 N 行；带任一过滤条件时忽略 `offset`。响应头 `X-Log-Total`（过滤前行数）/ `X-Log-Matched`（命中行数）/ `X-Log-Offset` / `X-Log-Truncated` |
+| GET | `/api/deploys/{id}/stream?offset=N` | SSE：`line` / `commit` / `step` / `done` / `failed`。任务已结束时整段回放日志后收尾；`offset` 为前端已回填的行数，后端只补后面的行，避免界面出现重复日志。回放段支持与 `/log` 相同的 `q` / `stage` / `errors` / `tail` 过滤参数，增量事件流仍逐行透传 |
 | GET | `/api/audit?limit=50&offset=0&actor=&action=` | 审计日志（仅 admin） |
 | GET | `/api/notify` | 已配置的通知渠道（地址打码、是否加签）与默认策略 |
 | POST | `/api/notify/test?only=feishu,wecom` | 通知自检：给每个渠道各发一条测试消息，返回逐条 `{type,url,ok,status,ms,detail}`（仅 admin） |
@@ -175,7 +175,7 @@ server:
 `GET /healthz` 不需要令牌，给 systemd / 负载均衡 / 监控探活用：
 
 ```json
-{"status":"ok","version":"0.3.1","uptime_sec":81234,"engine_status":"idle","running":0,
+{"status":"ok","version":"0.3.2","uptime_sec":81234,"engine_status":"idle","running":0,
  "queue_len":0,"max_parallel":3,"disk_free_gb":12.4,"disk_level":"ok",
  "mem_used_mb":null,"mem_max_mb":null,"mem_percent":null,"db_ok":true,"db_error":""}
 ```
