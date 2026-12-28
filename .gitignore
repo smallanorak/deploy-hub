@@ -24,3 +24,6 @@ venv/
 # 一律以 *.local.md 命名，命中下面这条规则即不入库、不上传 GitHub / Gitee
 *.local.md
 docs/LOCAL_DEPLOY.local.md
+
+# 本地 uvicorn 调试日志
+_uv.*
