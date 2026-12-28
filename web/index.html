@@ -11,8 +11,8 @@
   <meta name="format-detection" content="telephone=no" />
   <title>deploy-hub · 轻量发布平台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23111827'/%3E%3Cpath d='M8 3.5 12.5 12h-9z' fill='%23f9fafb'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./style.css?v=0.5.11" />
-  <link rel="stylesheet" href="./console.css?v=0.5.11" />
+  <link rel="stylesheet" href="./style.css?v=0.6.0" />
+  <link rel="stylesheet" href="./console.css?v=0.6.0" />
 </head>
 <body>
   <!-- 登录闸门：库里配了账号且未登录时全屏显示，登录成功后隐藏 -->
@@ -403,15 +403,94 @@
 
   <!-- 服务配置弹窗（新增 / 编辑，保存后热生效） -->
   <div class="modal-mask" id="service-modal" hidden>
-    <div class="modal modal-wide">
-      <h3 id="service-title">新增服务</h3>
-      <p class="modal-sub" id="service-sub">粘贴一条服务 YAML，保存即写入 services.local.yaml 并热重载，无需重启。</p>
-      <textarea id="service-yaml" class="yaml-input" rows="18" spellcheck="false" autocomplete="off"></textarea>
-      <p class="modal-hint" id="service-hint"></p>
+    <div class="modal modal-xl">
+      <div class="svc-head">
+        <h3 id="service-title">新增服务</h3>
+        <div class="svc-steps" id="svc-steps">
+          <button type="button" class="svc-step is-on" data-step="basic"><i>1</i>基本信息</button>
+          <button type="button" class="svc-step" data-step="pipeline"><i>2</i>发布流水线</button>
+        </div>
+      </div>
+      <p class="modal-sub" id="service-sub">按节点配置发布流程，系统据此生成配置并写入 services.local.yaml。</p>
+
+      <section class="svc-section" id="svc-basic">
+        <div class="field-grid">
+          <div class="field">
+            <label for="svc-name">服务名 *</label>
+            <input id="svc-name" autocomplete="off" spellcheck="false" placeholder="lite-erp">
+          </div>
+          <div class="field">
+            <label for="svc-group">分组</label>
+            <input id="svc-group" autocomplete="off" placeholder="业务系统 / 基础设施">
+          </div>
+          <div class="field">
+            <label for="svc-port">端口</label>
+            <input id="svc-port" inputmode="numeric" autocomplete="off" placeholder="8080">
+          </div>
+          <div class="field">
+            <label for="svc-weight">并发权重</label>
+            <input id="svc-weight" inputmode="numeric" autocomplete="off" placeholder="1">
+          </div>
+          <div class="field field-wide">
+            <label for="svc-git">Git 地址 *</label>
+            <input id="svc-git" autocomplete="off" spellcheck="false"
+                   placeholder="https://github.com/you/your-service.git">
+          </div>
+          <div class="field">
+            <label for="svc-branch">分支</label>
+            <input id="svc-branch" autocomplete="off" value="main">
+          </div>
+          <div class="field">
+            <label for="svc-archived">状态</label>
+            <label class="svc-check"><input type="checkbox" id="svc-archived"> 归档（不再发布与探测）</label>
+          </div>
+        </div>
+        <div class="svc-types" id="svc-types">
+          <button type="button" class="svc-type is-on" data-type="jar">
+            <b>jar 服务</b><span>Spring Boot 等常驻进程，systemd / nohup 托管</span>
+          </button>
+          <button type="button" class="svc-type" data-type="static">
+            <b>静态站</b><span>Vite 构建产物，落到 nginx 站点目录</span>
+          </button>
+          <button type="button" class="svc-type" data-type="docker">
+            <b>容器</b><span>compose 服务，拉代码后重建</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="svc-section" id="svc-pipeline" hidden>
+        <div class="pipeline-editor">
+          <div class="pipe-lib">
+            <h4>节点库</h4>
+            <div id="pipe-lib"></div>
+          </div>
+          <div class="pipe-seq">
+            <h4>发布流水线<span class="pipe-seq-note">顺序即执行顺序</span></h4>
+            <p class="pipe-banner" id="pipe-banner" hidden></p>
+            <div id="pipe-seq"></div>
+          </div>
+          <div class="pipe-out">
+            <h4>生成的配置</h4>
+            <pre class="pipe-yaml" id="pipe-yaml"></pre>
+            <h4>校验</h4>
+            <div class="pipe-checks" id="pipe-checks"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="svc-section" id="svc-yaml" hidden>
+        <textarea id="service-yaml" class="yaml-input" rows="18" spellcheck="false"
+                  autocomplete="off"></textarea>
+        <p class="modal-hint" id="service-hint"></p>
+      </section>
+
       <p class="modal-hint error" id="service-error" hidden></p>
       <div class="modal-actions">
         <button type="button" id="service-delete" class="btn btn-danger" hidden>删除该服务</button>
+        <button type="button" id="service-adv" class="btn btn-ghost">高级 YAML</button>
         <span class="modal-spacer"></span>
+        <button type="button" id="service-prev" class="btn btn-ghost" hidden>上一步</button>
+        <button type="button" id="service-next" class="btn btn-ghost">下一步：配置流水线</button>
         <button type="button" id="service-cancel" class="btn btn-ghost">取消</button>
         <button type="button" id="service-save" class="btn btn-primary">保存并生效</button>
       </div>
@@ -581,7 +660,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=0.5.11"></script>
+  <script src="./app.js?v=0.6.0"></script>
 </body>
 </html>
 

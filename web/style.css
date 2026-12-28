@@ -986,7 +986,7 @@ button.sync-tag:hover { filter: brightness(0.97); }
   margin: 0 0 var(--sp-12);
 }
 .modal .field-label { font-size: var(--fs-xs); color: var(--text-muted); }
-.modal .field input,
+.modal .field input:not([type="checkbox"]),
 .modal .field select {
   width: 100%;
   height: 34px;
@@ -999,6 +999,8 @@ button.sync-tag:hover { filter: brightness(0.97); }
   border-radius: var(--r-sm);
 }
 .modal .field input::placeholder { color: var(--text-dim); }
+/* 勾选框按原生尺寸，不被上面的满宽规则撑开 */
+.modal .field input[type="checkbox"] { width: 15px; height: 15px; padding: 0; margin: 0; flex: none; }
 .modal .field input:focus,
 .modal .field select:focus {
   outline: none;

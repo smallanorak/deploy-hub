@@ -216,6 +216,26 @@
     serviceDelete: $("service-delete"),
     serviceCancel: $("service-cancel"),
     serviceSave: $("service-save"),
+    serviceAdv: $("service-adv"),
+    servicePrev: $("service-prev"),
+    serviceNext: $("service-next"),
+    svcSteps: $("svc-steps"),
+    svcBasic: $("svc-basic"),
+    svcPipeline: $("svc-pipeline"),
+    svcYaml: $("svc-yaml"),
+    svcTypes: $("svc-types"),
+    svcName: $("svc-name"),
+    svcGroup: $("svc-group"),
+    svcPort: $("svc-port"),
+    svcWeight: $("svc-weight"),
+    svcGit: $("svc-git"),
+    svcBranch: $("svc-branch"),
+    svcArchived: $("svc-archived"),
+    pipeLib: $("pipe-lib"),
+    pipeSeq: $("pipe-seq"),
+    pipeBanner: $("pipe-banner"),
+    pipeYaml: $("pipe-yaml"),
+    pipeChecks: $("pipe-checks"),
 
     activeSection: $("active-section"),
     autoscrollToggle: $("autoscroll-toggle"),
@@ -1882,26 +1902,358 @@
     els.serviceError.hidden = false;
   }
 
+  // ---------- 服务编辑：基本信息 + 发布流水线（节点编排） ----------
+
+  var pipe = {
+    name: null, type: "jar", stages: [], open: {}, step: "basic",
+    mode: "form", base: {}, generated: false, catalog: null, defaults: null, p1: []
+  };
+  var pipePreviewSeq = 0;
+  var pipePreviewTimer = null;
+
+  async function ensurePipeCatalog() {
+    if (pipe.catalog) return true;
+    try {
+      var data = await apiFetch("GET", "/api/pipeline/catalog");
+      pipe.catalog = data.catalog || [];
+      pipe.defaults = data.defaults || {};
+      pipe.p1 = data.p1 || [];
+      return true;
+    } catch (e) {
+      pipe.catalog = [];
+      showServiceError("节点库读取失败，暂时只能走高级 YAML：" + e.message);
+      return false;
+    }
+  }
+
+  function pipeSpec(type) {
+    var list = pipe.catalog || [];
+    for (var i = 0; i < list.length; i++) if (list[i].type === type) return list[i];
+    return null;
+  }
+
+  function pipeZone(type) {
+    var spec = pipeSpec(type);
+    return spec ? spec.zone : "post";
+  }
+
+  function pipeNewStage(type) {
+    var spec = pipeSpec(type) || { params: [] };
+    var params = {};
+    (spec.params || []).forEach(function (f) { params[f.key] = f.default || ""; });
+    return { type: type, params: params };
+  }
+
+  function pipeDefaultStages(type) {
+    var list = (pipe.defaults || {})[type] || [];
+    return list.map(function (t) { return pipeNewStage(t); });
+  }
+
+  function pipeInsert(type) {
+    var zone = pipeZone(type);
+    var idx = pipe.stages.length;
+    function stopAt(zones) {
+      return pipe.stages.findIndex(function (s) { return zones.indexOf(pipeZone(s.type)) >= 0; });
+    }
+    if (zone === "first") idx = 0;
+    else if (zone === "pre") idx = stopAt(["build", "deploy", "post", "last"]);
+    else if (zone === "build") idx = stopAt(["deploy", "post", "last"]);
+    else if (zone === "deploy") idx = stopAt(["post", "last"]);
+    else if (zone === "post") idx = stopAt(["last"]);
+    if (idx < 0) idx = pipe.stages.length;
+    pipe.stages.splice(idx, 0, pipeNewStage(type));
+    pipe.generated = false;
+  }
+
+  // 基本信息 → 服务对象；base 保留从后端读到的其余字段（install_dir 等）
+  function pipeBasic() {
+    var out = {};
+    var name = els.svcName.value.trim();
+    if (name) out.name = name;
+    var group = els.svcGroup.value.trim();
+    if (group) out.group = group;
+    var port = els.svcPort.value.trim();
+    if (port) out.port = Number(port);
+    var weight = els.svcWeight.value.trim();
+    if (weight) out.weight = Number(weight);
+    var git = els.svcGit.value.trim();
+    if (git) {
+      out.git = Object.assign({}, (pipe.base && pipe.base.git) || {}, {
+        url: git, branch: els.svcBranch.value.trim() || "main"
+      });
+    }
+    out.deploy_type = pipe.type;
+    out.archived = !!els.svcArchived.checked;
+    return out;
+  }
+
+  function pipeService() {
+    var base = {};
+    Object.keys(pipe.base || {}).forEach(function (k) {
+      if (k !== "stages" && k !== "env" && k !== "effective_stages" && k !== "stages_generated") {
+        base[k] = pipe.base[k];
+      }
+    });
+    return Object.assign(base, pipeBasic());
+  }
+
+  // 服务名一改，部署节点的 unit / 产物路径 / 站点目录跟着走（只填空值或上一次自动填的值，
+  // 用户手工改过的不覆盖）
+  function pipeSyncName(name) {
+    if (!name) return;
+    var prev = pipe.auto || {};
+    pipe.stages.forEach(function (s) {
+      if (s.type === "deploy.jar") {
+        if (!s.params.service_name || s.params.service_name === prev.service_name) {
+          s.params.service_name = name;
+        }
+        if (!s.params.artifact || s.params.artifact === prev.artifact) {
+          s.params.artifact = "target/" + name + ".jar";
+        }
+      } else if (s.type === "deploy.static") {
+        if (!s.params.web_root || s.params.web_root === prev.web_root) {
+          s.params.web_root = "/var/www/" + name;
+        }
+      }
+    });
+    var next = {};
+    pipe.stages.forEach(function (s) {
+      if (s.type === "deploy.jar") {
+        next.service_name = s.params.service_name;
+        next.artifact = s.params.artifact;
+      } else if (s.type === "deploy.static") {
+        next.web_root = s.params.web_root;
+      }
+    });
+    pipe.auto = next;
+  }
+
+  function pipeRenderLib() {
+    var used = {};
+    pipe.stages.forEach(function (s) {
+      var spec = pipeSpec(s.type);
+      if (!spec || !spec.repeatable) used[s.type] = 1;
+    });
+    var order = [];
+    var groups = {};
+    (pipe.catalog || []).forEach(function (spec) {
+      if (!groups[spec.cat]) { groups[spec.cat] = []; order.push(spec.cat); }
+      groups[spec.cat].push(spec);
+    });
+    var html = order.map(function (cat) {
+      var items = groups[cat].map(function (spec) {
+        var isUsed = used[spec.type];
+        return '<button type="button" class="lib-item' + (isUsed ? " is-used" : "") +
+          '" data-add="' + esc(spec.type) + '"' + (isUsed ? " disabled" : "") + ">" +
+          "<span>" + esc(spec.label) + "</span><small>" + esc(spec.type) + "</small></button>";
+      }).join("");
+      return '<div class="lib-group"><h5>' + esc(cat) + "</h5>" + items + "</div>";
+    }).join("");
+    if ((pipe.p1 || []).length) {
+      html += '<div class="lib-group"><h5>即将支持</h5>' + pipe.p1.map(function (n) {
+        return '<button type="button" class="lib-item is-soon" disabled><span>' +
+          esc(n.label) + "</span><small>" + esc(n.type) + "</small></button>";
+      }).join("") + "</div>";
+    }
+    els.pipeLib.innerHTML = html || '<p class="empty-hint">节点库为空</p>';
+  }
+
+  function pipeSummarize(stage) {
+    var spec = pipeSpec(stage.type) || {};
+    var parts = [];
+    (spec.params || []).forEach(function (f) {
+      var v = stage.params[f.key];
+      if (v !== undefined && String(v).trim() !== "" && String(v) !== String(f.default || "")) {
+        parts.push(f.label + " " + v);
+      }
+    });
+    return parts.join(" · ") || spec.summary || "";
+  }
+
+  function pipeRenderSeq() {
+    var html = pipe.stages.map(function (stage, i) {
+      var spec = pipeSpec(stage.type) || { label: stage.type, params: [] };
+      var open = !!pipe.open[i];
+      var fields = (spec.params || []).map(function (f) {
+        var v = stage.params[f.key];
+        if (v === undefined || v === null) v = f.default || "";
+        var input;
+        if (f.enum && f.enum.length) {
+          input = '<select data-i="' + i + '" data-k="' + esc(f.key) + '">' +
+            f.enum.map(function (o) {
+              return '<option value="' + esc(o) + '"' + (o === v ? " selected" : "") + ">" +
+                esc(o) + "</option>";
+            }).join("") + "</select>";
+        } else {
+          input = '<input data-i="' + i + '" data-k="' + esc(f.key) + '" value="' + esc(v) +
+            '"' + (f.kind === "int" ? ' inputmode="numeric"' : "") +
+            (f.kind === "str" && String(f.default || "").length === 0 ? ' class="mono-input"' : "") +
+            ' autocomplete="off" spellcheck="false">';
+        }
+        return '<div class="field' + (f.wide ? " field-wide" : "") + '">' +
+          '<label>' + esc(f.label) + (f.required ? " *" : "") + "</label>" + input +
+          (f.help ? '<span class="field-help">' + esc(f.help) + "</span>" : "") + "</div>";
+      }).join("");
+      return '<div class="node-card">' +
+        '<div class="node-head">' +
+          '<span class="node-no">' + (i + 1) + "</span>" +
+          '<span class="node-name">' + esc(spec.label) + "</span>" +
+          '<span class="node-sum">' + esc(pipeSummarize(stage)) + "</span>" +
+          '<span class="node-ops">' +
+            '<button type="button" class="icon-btn" data-op="toggle" data-i="' + i + '" title="展开参数">' +
+              (open ? "−" : "+") + "</button>" +
+            '<button type="button" class="icon-btn" data-op="up" data-i="' + i + '" title="上移"' +
+              (i === 0 ? " disabled" : "") + ">↑</button>" +
+            '<button type="button" class="icon-btn" data-op="down" data-i="' + i + '" title="下移"' +
+              (i === pipe.stages.length - 1 ? " disabled" : "") + ">↓</button>" +
+            '<button type="button" class="icon-btn" data-op="del" data-i="' + i + '" title="删除">×</button>' +
+          "</span>" +
+        "</div>" +
+        (open ? '<div class="node-params">' + (fields ||
+          '<span class="muted">这个节点不需要参数</span>') + "</div>" : "") +
+        "</div>";
+    }).join("");
+    els.pipeSeq.innerHTML = html || '<p class="empty-hint">还没有节点，从左侧节点库添加</p>';
+    els.pipeBanner.hidden = !pipe.generated;
+    if (pipe.generated) {
+      els.pipeBanner.textContent = "默认流水线：按部署形态自动生成，改动节点即成为自定义流程";
+    }
+  }
+
+  function pipeRenderChecks(problems) {
+    var list = problems || [];
+    if (!list.length) {
+      els.pipeChecks.innerHTML = '<div class="check ok"><span>✓</span><span>顺序与参数校验通过</span></div>';
+      return;
+    }
+    els.pipeChecks.innerHTML = list.map(function (p) {
+      var ok = p.level !== "error";
+      return '<div class="check ' + (ok ? "warn" : "bad") + '"><span>' + (ok ? "!" : "✗") +
+        "</span><span>" + esc(p.message) + "</span></div>";
+    }).join("");
+  }
+
+  function pipeSyncPreview() {
+    var seq = ++pipePreviewSeq;
+    var body = { service: pipeService(), stages: pipe.stages };
+    apiFetch("POST", "/api/pipeline/preview", body).then(function (res) {
+      if (seq !== pipePreviewSeq) return;
+      pipe.ok = !!res.ok;
+      els.pipeYaml.textContent = res.yaml || "# 修好下面的问题后这里会显示生成的配置";
+      pipeRenderChecks(res.problems);
+      pipeUpdateButtons();
+    }).catch(function (e) {
+      if (seq !== pipePreviewSeq) return;
+      pipe.ok = false;
+      els.pipeChecks.innerHTML = '<div class="check bad"><span>✗</span><span>校验服务不可用：' +
+        esc(e.message) + "</span></div>";
+      pipeUpdateButtons();
+    });
+  }
+
+  function pipeSchedulePreview() {
+    if (pipePreviewTimer) clearTimeout(pipePreviewTimer);
+    pipePreviewTimer = setTimeout(pipeSyncPreview, 180);
+  }
+
+  function pipeUpdateButtons() {
+    var onPipeline = pipe.step === "pipeline";
+    els.servicePrev.hidden = !onPipeline;
+    els.serviceNext.hidden = onPipeline;
+    els.serviceSave.disabled = onPipeline ? !pipe.ok : false;
+    els.serviceSave.title = onPipeline && !pipe.ok ? "流水线还有校验错误" : "";
+  }
+
+  function pipeSetStep(step) {
+    pipe.step = step;
+    els.svcBasic.hidden = step !== "basic";
+    els.svcPipeline.hidden = step !== "pipeline";
+    els.svcYaml.hidden = true;
+    els.serviceAdv.textContent = "高级 YAML";
+    pipe.mode = "form";
+    Array.prototype.forEach.call(els.svcSteps.querySelectorAll(".svc-step"), function (b) {
+      b.classList.toggle("is-on", b.dataset.step === step);
+    });
+    els.svcSteps.hidden = false;
+    pipeUpdateButtons();
+    if (step === "pipeline") {
+      pipeRenderLib();
+      pipeRenderSeq();
+      pipeSyncPreview();
+    }
+  }
+
+  function pipeRenderAll() {
+    pipeRenderLib();
+    pipeRenderSeq();
+    pipeSyncPreview();
+  }
+
   async function openServiceEditor(name) {
     state.editorName = name || null;
     hideServiceError();
+    pipe = {
+      name: name || null, type: "jar", stages: [], open: {}, step: "basic",
+      mode: "form", base: {}, generated: false,
+      catalog: pipe.catalog, defaults: pipe.defaults, p1: pipe.p1
+    };
     els.serviceDelete.hidden = !name;
     els.serviceTitle.textContent = name ? "编辑服务 · " + name : "新增服务";
     els.serviceSub.textContent = name
-      ? "保存后覆盖这一条并热生效；改名请先删再建（name 必须与 URL 一致）。"
-      : "粘贴一条服务 YAML，保存即写入 services.local.yaml 并热重载，无需重启进程。";
+      ? "改完节点保存即热生效；改名请先删再建（name 必须与 URL 一致）。"
+      : "按节点配置发布流程，系统据此生成配置并写入 services.local.yaml，无需重启进程。";
     els.serviceHint.textContent =
-      "env 段不在此处回显、保存时原样保留；新增 systemd 托管的 jar 服务，别忘了把 unit 加进 polkit 白名单，否则发布会在 restart 处失败。";
-    els.serviceYaml.value = name ? "加载中…" : SERVICE_TEMPLATE;
+      "env 段不在界面回显、保存时原样保留；新增 systemd 托管的 jar 服务，别忘了把 unit 加进 polkit 白名单，否则发布会在 restart 处失败。";
+    els.serviceYaml.value = SERVICE_TEMPLATE;
+    els.svcName.value = name || "";
+    els.svcGroup.value = "";
+    els.svcPort.value = "";
+    els.svcWeight.value = "";
+    els.svcGit.value = "";
+    els.svcBranch.value = "main";
+    els.svcArchived.checked = false;
     els.serviceModal.hidden = false;
-    if (!name) { els.serviceYaml.focus(); return; }
+    els.svcName.focus();
+    pipeSetStep("basic");
+
+    var ready = await ensurePipeCatalog();
+    if (!ready) return;
+    if (!name) {
+      pipe.type = "jar";
+      pipe.stages = pipeDefaultStages("jar");
+      pipe.generated = true;
+      pipeSyncName(els.svcName.value.trim());
+      pipeMarkType("jar");
+      pipeRenderAll();
+      return;
+    }
     try {
-      var cfg = await apiFetch("GET", "/api/services/" + encodeURIComponent(name) + "/yaml");
-      els.serviceYaml.value = cfg.yaml;
+      var cfg = await apiFetch("GET", "/api/services/" + encodeURIComponent(name));
+      pipe.base = cfg || {};
+      pipe.type = cfg.deploy_type || "jar";
+      pipe.generated = !!cfg.stages_generated;
+      pipe.stages = (cfg.effective_stages || []).map(function (s) {
+        return { type: s.type, params: Object.assign({}, s.params) };
+      });
+      els.svcName.value = cfg.name || name;
+      els.svcGroup.value = cfg.group || "";
+      els.svcPort.value = cfg.port === undefined || cfg.port === null ? "" : cfg.port;
+      els.svcWeight.value = cfg.weight === undefined || cfg.weight === null ? "" : cfg.weight;
+      els.svcGit.value = (cfg.git && cfg.git.url) || "";
+      els.svcBranch.value = (cfg.git && cfg.git.branch) || "main";
+      els.svcArchived.checked = !!cfg.archived;
+      pipeMarkType(pipe.type);
+      pipeSetStep("pipeline");
+      pipeRenderAll();
     } catch (e) {
-      els.serviceYaml.value = "";
       showServiceError("读取配置失败：" + e.message);
     }
+  }
+
+  function pipeMarkType(type) {
+    Array.prototype.forEach.call(els.svcTypes.querySelectorAll(".svc-type"), function (b) {
+      b.classList.toggle("is-on", b.dataset.type === type);
+    });
   }
 
   function closeServiceModal() {
@@ -1912,13 +2264,23 @@
   async function saveService() {
     var name = state.editorName;
     hideServiceError();
+    var payload;
+    if (pipe.mode === "yaml") {
+      payload = { yaml: els.serviceYaml.value };
+    } else {
+      var svc = pipeService();
+      if (!svc.name) { showServiceError("服务名不能为空"); return; }
+      if (!(svc.git && svc.git.url)) { showServiceError("Git 地址不能为空"); return; }
+      if (pipe.step === "pipeline" && !pipe.ok) { showServiceError("流水线还有校验错误，先修好再保存"); return; }
+      payload = { service: svc, stages: pipe.stages };
+    }
     els.serviceSave.disabled = true;
     var label = els.serviceSave.textContent;
     els.serviceSave.textContent = "保存中…";
     try {
       var res = name
-        ? await apiFetch("PUT", "/api/services/" + encodeURIComponent(name), { yaml: els.serviceYaml.value })
-        : await apiFetch("POST", "/api/services", { yaml: els.serviceYaml.value });
+        ? await apiFetch("PUT", "/api/services/" + encodeURIComponent(name), payload)
+        : await apiFetch("POST", "/api/services", payload);
       closeServiceModal();
       toast((name ? "已更新 " : "已新增 ") + res.name + "（当前 " + res.services_count + " 个服务）", "success");
       loadMeta();
@@ -1926,9 +2288,52 @@
     } catch (e) {
       showServiceError(e.message);
     } finally {
-      els.serviceSave.disabled = false;
       els.serviceSave.textContent = label;
+      pipeUpdateButtons();
     }
+  }
+
+  async function toggleAdvYaml() {
+    if (pipe.mode === "yaml") {
+      // 从 YAML 切回表单：交给后端解析，解析不了就把错误留在 YAML 模式里
+      els.serviceAdv.disabled = true;
+      try {
+        var parsed = await apiFetch("POST", "/api/pipeline/parse", { yaml: els.serviceYaml.value });
+        pipe.base = parsed.service || {};
+        pipe.type = pipe.base.deploy_type || "jar";
+        pipe.stages = (parsed.stages || []).map(function (s) {
+          return { type: s.type, params: Object.assign({}, s.params) };
+        });
+        pipe.generated = !(pipe.base.stages && pipe.base.stages.length);
+        els.svcName.value = pipe.base.name || "";
+        els.svcGroup.value = pipe.base.group || "";
+        els.svcPort.value = pipe.base.port === undefined ? "" : pipe.base.port;
+        els.svcWeight.value = pipe.base.weight === undefined ? "" : pipe.base.weight;
+        els.svcGit.value = (pipe.base.git && pipe.base.git.url) || "";
+        els.svcBranch.value = (pipe.base.git && pipe.base.git.branch) || "main";
+        els.svcArchived.checked = !!pipe.base.archived;
+        pipeMarkType(pipe.type);
+        hideServiceError();
+        pipeSetStep("pipeline");
+        pipeRenderAll();
+      } catch (e) {
+        showServiceError("YAML 解析失败：" + e.message);
+      } finally {
+        els.serviceAdv.disabled = false;
+      }
+      return;
+    }
+    // 表单 → YAML：用服务端生成的配置文本，避免两边格式不一致
+    els.svcBasic.hidden = true;
+    els.svcPipeline.hidden = true;
+    els.svcYaml.hidden = false;
+    els.svcSteps.hidden = true;
+    pipe.mode = "yaml";
+    els.serviceAdv.textContent = "返回节点配置";
+    els.servicePrev.hidden = true;
+    els.serviceNext.hidden = true;
+    els.serviceSave.disabled = false;
+    els.serviceYaml.value = els.pipeYaml.textContent || SERVICE_TEMPLATE;
   }
 
   async function deleteService() {
@@ -2969,6 +3374,84 @@ function findService(name) {
     els.serviceCancel.addEventListener("click", closeServiceModal);
     els.serviceSave.addEventListener("click", saveService);
     els.serviceDelete.addEventListener("click", deleteService);
+    els.serviceAdv.addEventListener("click", toggleAdvYaml);
+    els.serviceNext.addEventListener("click", function () { pipeSetStep("pipeline"); });
+    els.servicePrev.addEventListener("click", function () { pipeSetStep("basic"); });
+    els.svcSteps.addEventListener("click", function (e) {
+      var b = e.target.closest(".svc-step");
+      if (b && pipe.mode === "form") pipeSetStep(b.dataset.step);
+    });
+    els.svcTypes.addEventListener("click", function (e) {
+      var b = e.target.closest(".svc-type");
+      if (!b) return;
+      var type = b.dataset.type;
+      if (type === pipe.type) return;
+      pipe.type = type;
+      pipeMarkType(type);
+      pipe.stages = pipeDefaultStages(type);
+      pipe.generated = true;
+      pipeSyncName(els.svcName.value.trim());
+      pipe.open = {};
+      if (pipe.step === "pipeline") pipeRenderAll();
+    });
+    els.pipeLib.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-add]");
+      if (!b || b.disabled) return;
+      pipeInsert(b.dataset.add);
+      pipeRenderLib();
+      pipeRenderSeq();
+      pipeSchedulePreview();
+    });
+    els.pipeSeq.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-op]");
+      if (!b) return;
+      var i = Number(b.dataset.i);
+      var op = b.dataset.op;
+      if (op === "toggle") pipe.open[i] = !pipe.open[i];
+      else if (op === "del") { pipe.stages.splice(i, 1); pipe.generated = false; }
+      else if (op === "up" && i > 0) {
+        var up = pipe.stages[i - 1]; pipe.stages[i - 1] = pipe.stages[i]; pipe.stages[i] = up;
+        pipe.generated = false;
+      } else if (op === "down" && i < pipe.stages.length - 1) {
+        var dn = pipe.stages[i + 1]; pipe.stages[i + 1] = pipe.stages[i]; pipe.stages[i] = dn;
+        pipe.generated = false;
+      }
+      pipeRenderSeq();
+      pipeSchedulePreview();
+    });
+    function pipeOnParam(e) {
+      var el = e.target.closest("[data-k]");
+      if (!el) return;
+      var i = Number(el.dataset.i);
+      if (!pipe.stages[i]) return;
+      pipe.stages[i].params[el.dataset.k] = el.value;
+      pipe.generated = false;
+      pipeSchedulePreview();
+      // 收起参数面板时用的摘要要跟着变，但重渲染会丢焦点，所以只更新摘要文本
+      var card = el.closest(".node-card");
+      if (card) {
+        var sum = card.querySelector(".node-sum");
+        if (sum) sum.textContent = pipeSummarize(pipe.stages[i]);
+      }
+    }
+    els.pipeSeq.addEventListener("input", pipeOnParam);
+    els.pipeSeq.addEventListener("change", pipeOnParam);
+    els.svcName.addEventListener("input", function () {
+      if (pipe.mode !== "form") return;
+      pipeSyncName(els.svcName.value.trim());
+      if (pipe.step === "pipeline") {
+        pipeRenderSeq();
+        pipeSchedulePreview();
+      }
+    });
+    // 基本信息里的名称 / 端口变化也要刷新生成配置（预览里有 name 与端口相关字段）
+    ["svc-group", "svc-port", "svc-weight", "svc-git", "svc-branch"].forEach(function (id) {
+      var el = els[id] || document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("input", function () {
+        if (pipe.mode === "form" && pipe.step === "pipeline") pipeSchedulePreview();
+      });
+    });
     els.serviceModal.addEventListener("click", function (e) {
       if (e.target === els.serviceModal) closeServiceModal();
     });
