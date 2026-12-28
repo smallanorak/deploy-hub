@@ -4,6 +4,28 @@
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。当前版本以 `app/__init__.py` 的 `__version__` 为准，
 `/api/meta` 与 `/healthz` 返回的就是它。
 
+## [0.7.0] - 2026-12-28（流水线补齐 Gradle、接口探活、结果通知）
+
+### Added
+
+- 新增 `build.gradle` 节点：`tasks`（默认 `build`）、`wrapper`（项目自带 `./gradlew` / 系统 `gradle`）、`timeout_sec`，落库时同步为 `build.command` 与 `build.timeout_sec`，与其他构建节点共用同一套执行器。
+- 新增 `check.http` 节点：部署后真实请求一次业务接口，支持 GET/POST/HEAD、期望状态码（100–599）、响应正文断言与超时；失败与健康检查共用 `_rollback_after_failure()`，有可回滚目标时先回滚再判失败。
+- 新增 `notify.result` 节点：`on`（always / success / failure）与 `note`，节点执行阶段只登记到任务上下文，收尾时按最终结果投递，失败与取消也能发；渠道自身的 `on` 策略继续生效。
+- 节点库 14 个节点全部可执行，`P1_NODES` 占位清空，控制台不再显示「即将支持」分组。
+- 单测 `tests/test_pipeline_extra_nodes.py`：Gradle 命令拼装与超时同步、探活断言（状态码/正文/网络异常/空地址）、失败回滚、通知时机矩阵与延后登记、六节点串联分派顺序、空节点库。
+
+### Changed
+
+- 节点参数新增 `labels`，下拉框展示中文（systemd 托管 / nohup 常驻 / 只放包不启动、复制覆盖 / 软链切换、项目自带 gradlew / 系统已装 gradle、不论成功失败 / 仅成功时 / 仅失败时），不再把代码值直接露给用户。
+- 节点库分组顺序修正：`check.preflight` 的类目由「校验」改为「前置」，分组变为 源码 → 前置 → 构建 → 部署 → 校验 → 收尾，健康检查与接口探活不再被并到构建前面。
+- 「未配置健康检查」告警改为「未配置健康检查或接口探活」，只配 `check.http` 的流水线不再被误报。
+- 版本号 0.6.0 → 0.7.0（`app/__init__.py`、README 徽章、静态资源 `?v=0.7.0` 一致）。
+
+### Fixed
+
+- 静态站发布后校验失败不再「只报错不回滚」：`deploy_static` 切换目录前登记回滚信息，新增 `rollback_static_latest()`（复制形态换回 `.pre-rollback-*` 备份、软链形态指回旧目标），`ROLLBACK` 注册 `static`，接口探活失败会真的把站点切回上一版本。
+- 服务详情的 `stages_generated` 不再恒为 false：落盘的 `stages` 是规范化后的完整序列，新增 `stages_source`（explicit / generated）记录来源，界面能正确区分「人编排」与「按部署形态生成」。
+
 ## [0.6.0] - 2026-12-28（发布流水线节点化配置）
 
 ### Added
