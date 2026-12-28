@@ -2081,8 +2081,9 @@
         if (f.enum && f.enum.length) {
           input = '<select data-i="' + i + '" data-k="' + esc(f.key) + '">' +
             f.enum.map(function (o) {
+              var shown = (f.labels && f.labels[o]) || o;
               return '<option value="' + esc(o) + '"' + (o === v ? " selected" : "") + ">" +
-                esc(o) + "</option>";
+                esc(shown) + "</option>";
             }).join("") + "</select>";
         } else {
           input = '<input data-i="' + i + '" data-k="' + esc(f.key) + '" value="' + esc(v) +

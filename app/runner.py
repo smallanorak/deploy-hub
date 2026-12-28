@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
+
 from . import auth, build_cache, db, events, notify, pipeline
 from .cleanup import prune_logs, rotate_dirs
 from .deployers import DISPATCH, PREFLIGHT, ROLLBACK, rollback_to_release, wait_health
@@ -373,6 +375,30 @@ class Runner:
             except Exception as exc:  # 通知模块自身出问题也不能影响发布结论
                 append_log(f"[notify] 通知异常，已忽略: {exc}")
 
+            # 流水线里的「结果通知」节点：按节点自己的时机判定，失败也要发
+            for node_params in ctx.state.get("notify_nodes") or []:
+                on = str(node_params.get("on") or "always")
+                if not notify_wanted(on, status):
+                    append_log(f"[notify] 节点「结果通知」按配置跳过（时机 {on}，结果 {status}）")
+                    continue
+                try:
+                    sent = await asyncio.to_thread(notify.send_all, {
+                        "event": "node.notify",
+                        "service": service["name"],
+                        "deploy_id": deploy_id,
+                        "status": status,
+                        "branch": use_branch,
+                        "commit": commit,
+                        "duration_ms": duration,
+                        "error": error,
+                        "actor": item.get("actor") or "",
+                        "mode": mode,
+                        "note": node_params.get("note") or "",
+                    }, append_log)
+                    append_log(f"[notify] 节点「结果通知」推送完成，成功 {sent} 条渠道")
+                except Exception as exc:
+                    append_log(f"[notify] 结果通知节点异常，已忽略: {exc}")
+
     async def _run_deploy(self, deploy_id: str, service: dict, ctx, log, exec_sync,
                           cancel: threading.Event) -> Optional[str]:
         """按服务的流水线节点逐段执行；没有配置节点时走按部署形态生成的默认链。"""
@@ -443,6 +469,29 @@ class Runner:
             ctx.state["keep_count"] = keep
         log(f"[cleanup] 历史产物保留 {keep or service.get('keep_count', 3)} 份，"
             "在当前任务收尾时轮转")
+
+    async def _h_http(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                      exec_sync, cancel: threading.Event) -> None:
+        await self._publish_step(deploy_id, "healthcheck", "running", db.now_iso(), None, "")
+        ok, msg = await asyncio.to_thread(http_check, stage["params"], log)
+        db.add_step(deploy_id, "healthcheck", "success" if ok else "failed",
+                    db.now_iso(), db.now_iso(), msg)
+        await self._publish_step(deploy_id, "healthcheck", "success" if ok else "failed",
+                                 None, db.now_iso(), msg)
+        if ok:
+            log(f"[check] {msg}")
+            return
+        await self._rollback_after_failure(deploy_id, service, ctx, log, exec_sync, msg)
+
+    async def _h_notify(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                        exec_sync, cancel: threading.Event) -> None:
+        # 结果通知不在这里发：发布失败时流水线已经终止，节点求值不到最终结果。
+        # 先登记，等到任务收尾（成功/失败已确定）再按通知时机投递。
+        nodes = ctx.state.setdefault("notify_nodes", [])
+        nodes.append(dict(stage["params"]))
+        on = {"always": "不论成功失败", "success": "仅成功", "failure": "仅失败"}.get(
+            str(stage["params"].get("on") or "always"), "不论成功失败")
+        log(f"[notify] 已登记结果通知（{on}），在本次任务收尾时推送")
 
     async def _run_rollback(self, deploy_id: str, service: dict, ctx, item: dict,
                             log, exec_sync, cancel: threading.Event) -> Optional[str]:
@@ -526,9 +575,14 @@ class Runner:
                                  None, db.now_iso(), msg)
         if ok:
             return
+        await self._rollback_after_failure(deploy_id, service, ctx, log, exec_sync, msg)
+
+    async def _rollback_after_failure(self, deploy_id: str, service: dict, ctx, log,
+                                      exec_sync, msg: str) -> None:
+        """部署后的校验节点（健康检查 / 接口探活）失败：有可回滚目标就回滚，再抛错终止。"""
         rollback_fn = ROLLBACK.get(service["deploy_type"])
         if rollback_fn and ctx.state.get("rollback"):
-            log(f"[rollback] 健康检查未通过（{msg}），开始回滚上一版本")
+            log(f"[rollback] {msg}，开始回滚上一版本")
             await self._publish_step(deploy_id, "rollback", "running", db.now_iso(), None, "")
             rb_ok, rb_msg = await asyncio.to_thread(
                 rollback_fn, _CtxAdapter(ctx, log, exec_sync))
@@ -724,16 +778,52 @@ runner = Runner()
 
 
 # 节点类型 → Runner 上的执行器方法名。节点目录是封闭集合，这里必须一一对应。
+def http_check(params: dict[str, Any], log=None) -> tuple[bool, str]:
+    """部署后真实打一次业务接口：状态码 + 可选响应正文断言。"""
+    url = str(params.get("url") or "").strip()
+    if not url:
+        return False, "接口探活地址为空"
+    method = str(params.get("method") or "GET").upper()
+    expect = int(params.get("expect_status") or 200)
+    needle = str(params.get("expect_body") or "").strip()
+    timeout = float(params.get("timeout_sec") or 15)
+    if log:
+        log(f"[check] {method} {url}（期望 {expect}"
+            + (f" 且包含 {needle!r}" if needle else "") + "）")
+    try:
+        resp = httpx.request(method, url, timeout=timeout, follow_redirects=True)
+    except Exception as exc:
+        return False, f"接口探活请求失败：{type(exc).__name__}: {exc}"
+    if resp.status_code != expect:
+        return False, f"接口探活状态码 {resp.status_code}，期望 {expect}（{url}）"
+    if needle and needle not in (resp.text or ""):
+        return False, f"接口探活响应未包含 {needle!r}（{url}）"
+    return True, f"接口探活通过：{method} {url} → {resp.status_code}"
+
+
+def notify_wanted(on: str, status: str) -> bool:
+    """节点级通知时机：always 全发，success / failure 按本次结果判定。"""
+    mode = (on or "always").strip().lower()
+    if mode == "success":
+        return status == "success"
+    if mode == "failure":
+        return status != "success"
+    return True
+
+
 STAGE_HANDLERS: dict[str, str] = {
     "source.checkout": "_h_checkout",
     "check.preflight": "_h_preflight",
     "build.maven": "_h_build",
     "build.npm": "_h_build",
+    "build.gradle": "_h_build",
     "build.command": "_h_build",
     "build.skip": "_h_build",
     "deploy.jar": "_h_deploy",
     "deploy.static": "_h_deploy",
     "deploy.docker": "_h_deploy",
     "check.health": "_h_health",
+    "check.http": "_h_http",
+    "notify.result": "_h_notify",
     "housekeeping.rotate": "_h_rotate",
 }

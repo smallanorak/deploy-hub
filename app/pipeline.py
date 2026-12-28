@@ -35,6 +35,7 @@ class Param:
     required: bool = False
     required_when: Optional[Callable[[dict], bool]] = None
     enum: tuple[str, ...] = ()
+    labels: tuple[tuple[str, str], ...] = ()   # 枚举值的展示文案，界面不再直接暴露 systemd/always 这类代码
     min: Optional[int] = None
     max: Optional[int] = None
     pattern: str = ""
@@ -66,7 +67,7 @@ NODE_CATALOG: dict[str, NodeSpec] = {
         params=(_p("branch", "分支", help="留空即用服务配置里的分支"),),
         summary="强制对齐远端最新提交"),
     "check.preflight": NodeSpec(
-        "check.preflight", "校验", "发布前预检", "pre", "preflight",
+        "check.preflight", "前置", "发布前预检", "pre", "preflight",
         summary="端口 / 目录 / unit 检查"),
     "build.maven": NodeSpec(
         "build.maven", "构建", "Maven 构建", "build", "build",
@@ -92,11 +93,24 @@ NODE_CATALOG: dict[str, NodeSpec] = {
     "build.skip": NodeSpec(
         "build.skip", "构建", "跳过构建", "build", "build",
         summary="产物已在仓库里"),
+    "build.gradle": NodeSpec(
+        "build.gradle", "构建", "Gradle 构建", "build", "build",
+        params=(
+            _p("tasks", "构建任务", default="build", required=True, wide=True,
+               help="可写多个任务，如 assemble bootJar"),
+            _p("wrapper", "启动方式", kind=KIND_ENUM, default="./gradlew",
+               enum=("./gradlew", "gradle"),
+               labels=(("./gradlew", "项目自带 gradlew"), ("gradle", "系统已装 gradle"))),
+            _p("timeout_sec", "超时（秒）", kind=KIND_INT, default="1800", min=30, max=7200),
+        ),
+        summary="./gradlew build"),
     "deploy.jar": NodeSpec(
         "deploy.jar", "部署", "部署 jar", "deploy", "deploy", deploy_type="jar",
         params=(
             _p("runtime", "托管方式", kind=KIND_ENUM, default="systemd",
-               enum=("systemd", "nohup", "none")),
+               enum=("systemd", "nohup", "none"),
+               labels=(("systemd", "systemd 托管"), ("nohup", "nohup 常驻"),
+                       ("none", "只放包不启动"))),
             _p("service_name", "unit / 进程名",
                required_when=lambda p: (p.get("runtime") or "systemd") == "systemd"),
             _p("artifact", "产物路径", required=True, path_like=True, wide=True),
@@ -109,7 +123,8 @@ NODE_CATALOG: dict[str, NodeSpec] = {
             _p("web_root", "站点根目录", required=True, wide=True,
                help="nginx 站点目录；软链方式时会被指向新版本目录"),
             _p("strategy", "落地方式", kind=KIND_ENUM, default="symlink",
-               enum=("copy", "symlink")),
+               enum=("copy", "symlink"),
+               labels=(("copy", "复制覆盖"), ("symlink", "软链切换"))),
         ),
         summary="dist → 站点目录"),
     "deploy.docker": NodeSpec(
@@ -127,17 +142,37 @@ NODE_CATALOG: dict[str, NodeSpec] = {
             _p("interval_sec", "探测间隔（秒）", kind=KIND_INT, default="5", min=1, max=60),
         ),
         summary="期望 HTTP 200"),
+    "check.http": NodeSpec(
+        "check.http", "校验", "接口探活", "post", "healthcheck",
+        params=(
+            _p("url", "请求地址", required=True, pattern=r"^https?://", wide=True,
+               help="部署后真实打一次业务接口，比健康检查更贴近用户视角"),
+            _p("method", "请求方法", kind=KIND_ENUM, default="GET",
+               enum=("GET", "POST", "HEAD")),
+            _p("expect_status", "期望状态码", kind=KIND_INT, default="200", min=100, max=599),
+            _p("expect_body", "响应需包含", wide=True,
+               help="留空只校验状态码；填了就要求响应正文里出现这段文字"),
+            _p("timeout_sec", "超时（秒）", kind=KIND_INT, default="15", min=1, max=300),
+        ),
+        summary="GET → 200"),
+    "notify.result": NodeSpec(
+        "notify.result", "收尾", "结果通知", "post", "cleanup",
+        params=(
+            _p("on", "通知时机", kind=KIND_ENUM, default="always",
+               enum=("always", "success", "failure"),
+               labels=(("always", "不论成功失败"), ("success", "仅成功时"),
+                       ("failure", "仅失败时"))),
+            _p("note", "附加说明", wide=True,
+               help="写进通知正文，比如「已切到 v2 接口」"),
+        ),
+        summary="按结果发通知"),
     "housekeeping.rotate": NodeSpec(
         "housekeeping.rotate", "收尾", "轮转历史产物", "last", "cleanup",
         params=(_p("keep_count", "保留份数", kind=KIND_INT, default="5", min=1, max=50),),
         summary="保留 5 份"),
 }
 
-P1_NODES = (
-    {"type": "notify.result", "label": "结果通知"},
-    {"type": "check.http", "label": "任意接口探活"},
-    {"type": "build.gradle", "label": "Gradle 构建"},
-)
+P1_NODES: tuple[dict[str, str], ...] = ()
 
 DEFAULTS: dict[str, tuple[str, ...]] = {
     "jar": ("source.checkout", "check.preflight", "build.maven", "deploy.jar",
@@ -169,6 +204,7 @@ def _param_payload(p: Param) -> dict[str, Any]:
     return {
         "key": p.key, "label": p.label, "kind": p.kind, "default": p.default,
         "required": p.required, "enum": list(p.enum), "min": p.min, "max": p.max,
+        "labels": dict(p.labels),
         "wide": p.wide, "help": p.help, "path_like": p.path_like,
     }
 
@@ -356,8 +392,10 @@ def validate_stages(stages: Any, deploy_type: Optional[str] = None) -> list[dict
             if spec_i.zone == "post" and idx < deploy_idx:
                 problems.append(_problem(
                     "error", f"第 {idx + 1} 个节点「{spec_i.label}」必须在部署节点之后", idx))
-        if not any((item or {}).get("type") == "check.health" for item in stages):
-            problems.append(_problem("warn", "未配置健康检查：发布失败不会自动回滚"))
+        has_verify = any((item or {}).get("type") in ("check.health", "check.http")
+                         for item in stages)
+        if not has_verify:
+            problems.append(_problem("warn", "未配置健康检查或接口探活：发布失败不会自动回滚"))
         if not any((item or {}).get("type") == "check.preflight" for item in stages):
             problems.append(_problem("warn", "未配置发布前预检：端口占用、目录不可写要等部署时才暴露"))
 
@@ -407,6 +445,10 @@ def sync_legacy_fields(svc: dict[str, Any]) -> dict[str, Any]:
             svc.setdefault("build", {})["command"] = f"mvn -B {p['goals']}".strip()
         elif t == "build.npm":
             svc.setdefault("build", {})["command"] = f"{p['pm']} run {p['run']}".strip()
+        elif t == "build.gradle":
+            svc.setdefault("build", {})["command"] = f"{p['wrapper']} {p['tasks']}".strip()
+            if p.get("timeout_sec"):
+                svc["build"]["timeout_sec"] = int(p["timeout_sec"])
         elif t == "build.command":
             svc.setdefault("build", {})["command"] = p["command"]
             if p.get("timeout_sec"):
@@ -456,6 +498,10 @@ def apply_stage(service: dict[str, Any], stage: dict[str, Any]) -> dict[str, Any
         svc.setdefault("build", {})["command"] = f"mvn -B {p['goals']}".strip()
     elif t == "build.npm":
         svc.setdefault("build", {})["command"] = f"{p['pm']} run {p['run']}".strip()
+    elif t == "build.gradle":
+        svc.setdefault("build", {})["command"] = f"{p['wrapper']} {p['tasks']}".strip()
+        if p.get("timeout_sec"):
+            svc["build"]["timeout_sec"] = int(p["timeout_sec"])
     elif t == "build.command":
         svc.setdefault("build", {})["command"] = p["command"]
         if p.get("timeout_sec"):
