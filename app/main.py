@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, db, events, guard, health, notify, preview, service_store, users, webhook
+from . import auth, db, events, guard, health, notify, pipeline, preview, service_store, users, webhook
 from . import __version__
 from .auth import User, client_ip, require, resolve
 from .executor import terminate_all
@@ -81,7 +81,22 @@ class DeployBody(BaseModel):
 
 
 class ServiceConfigBody(BaseModel):
-    """在线新增/编辑服务：正文就是一段服务 YAML。"""
+    """在线新增/编辑服务：两种载荷二选一。
+
+    - `yaml`：粘贴整条配置（脚本/旧前端沿用）；
+    - `service` + `stages`：界面向导的表单载荷，stages 是节点序列。
+    """
+    yaml: str | None = None
+    service: dict | None = None
+    stages: list | None = None
+
+
+class PipelinePreviewBody(BaseModel):
+    service: dict
+    stages: list = []
+
+
+class PipelineParseBody(BaseModel):
     yaml: str
 
 
@@ -553,7 +568,54 @@ def service_detail(name: str, _: User = Depends(VIEWER)):
     safe = {k: v for k, v in svc.items() if k not in ("env",)}
     if isinstance(safe.get("webhook"), dict):
         safe["webhook"] = {**safe["webhook"], "secret": "***" if safe["webhook"].get("secret") else ""}
+    # stages 是配置里显式写的；effective_stages 是实际生效序列（可能由部署形态生成）
+    explicit = safe.get("stages")
+    try:
+        effective = pipeline.normalize_stages(svc)
+    except pipeline.PipelineError as exc:
+        raise HTTPException(422, f"该服务的流水线配置不合法：{exc}")
+    safe["stages"] = explicit
+    safe["effective_stages"] = effective
+    safe["stages_generated"] = not explicit
     return safe
+
+
+@app.get("/api/pipeline/catalog")
+def pipeline_catalog(_: User = Depends(VIEWER)):
+    """节点库：类型、类目、参数字段与默认流水线，前端据此渲染编排器。"""
+    return {
+        "catalog": pipeline.catalog_payload(),
+        "defaults": {k: list(v) for k, v in pipeline.DEFAULTS.items()},
+        "p1": list(pipeline.P1_NODES),
+    }
+
+
+@app.post("/api/pipeline/preview")
+def pipeline_preview(body: PipelinePreviewBody, _: User = Depends(OPERATOR)):
+    """编排器右侧那块「保存前确认」：校验节点序列并给出生成的配置。"""
+    svc = dict(body.service)
+    svc["stages"] = body.stages
+    problems = pipeline.validate_stages(body.stages, svc.get("deploy_type"))
+    errors = [p for p in problems if p["level"] == "error"]
+    yaml_text = ""
+    if not errors:
+        try:
+            pipeline.sync_legacy_fields(svc)
+            yaml_text = pipeline.stages_yaml(svc, pipeline.normalize_stages(svc))
+        except pipeline.PipelineError as exc:
+            errors.append({"level": "error", "message": str(exc), "index": None, "field": None})
+    return {"ok": not errors, "problems": problems, "yaml": yaml_text}
+
+
+@app.post("/api/pipeline/parse")
+def pipeline_parse(body: PipelineParseBody, _: User = Depends(ADMIN)):
+    """高级 YAML 模式切回节点视图：按同一套校验解析，解析不了就把原因原样回给前端。"""
+    try:
+        svc = service_store.parse_text(body.yaml)
+    except service_store.ConfigError as exc:
+        raise HTTPException(422, str(exc))
+    safe = {k: v for k, v in svc.items() if k != "env"}
+    return {"service": safe, "stages": pipeline.normalize_stages(svc)}
 
 
 @app.get("/api/services/{name}/yaml")
@@ -573,7 +635,7 @@ def service_yaml(name: str, _: User = Depends(ADMIN)):
 def create_service(body: ServiceConfigBody, request: Request, user: User = Depends(ADMIN)):
     """新增服务：写回 services.local.yaml 并热重载，不需要重启进程。"""
     try:
-        svc = service_store.upsert(service_store.parse_text(body.yaml), must_be_new=True)
+        svc = service_store.upsert(service_store.parse_payload(body.model_dump()), must_be_new=True)
     except service_store.ConfigError as exc:
         raise HTTPException(422, str(exc))
     _audit(request, user, "service.create", svc["name"])
@@ -584,7 +646,7 @@ def create_service(body: ServiceConfigBody, request: Request, user: User = Depen
 def update_service(name: str, body: ServiceConfigBody, request: Request,
                    user: User = Depends(ADMIN)):
     try:
-        svc = service_store.upsert(service_store.parse_text(body.yaml), expect_name=name)
+        svc = service_store.upsert(service_store.parse_payload(body.model_dump()), expect_name=name)
     except service_store.ConfigError as exc:
         raise HTTPException(422, str(exc))
     _audit(request, user, "service.update", svc["name"])

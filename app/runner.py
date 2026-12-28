@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import auth, build_cache, db, events, notify
+from . import auth, build_cache, db, events, notify, pipeline
 from .cleanup import prune_logs, rotate_dirs
 from .deployers import DISPATCH, PREFLIGHT, ROLLBACK, rollback_to_release, wait_health
 from .executor import build_executor
@@ -281,11 +281,12 @@ class Runner:
         # 单条命令的硬上限（默认 30 分钟）：mvn/npm 卡住时不能把唯一的 worker 永久占住
         cmd_timeout = float((service.get("build") or {}).get("timeout_sec") or 1800)
 
-        def exec_sync(cmd: str, cwd: Optional[Path] = None) -> int:
+        def exec_sync(cmd: str, cwd: Optional[Path] = None,
+                      timeout: Optional[float] = None) -> int:
             executor = build_executor(service)
             env = {**(service.get("env", {}) or {})}
             return executor.run(cmd, cwd or ctx.repo_dir, env, on_line, cancel,
-                                timeout=cmd_timeout)
+                                timeout=float(timeout or cmd_timeout))
 
         from types import SimpleNamespace
 
@@ -312,7 +313,7 @@ class Runner:
                 commit = await self._run_deploy(deploy_id, service, ctx, log, exec_sync, cancel)
 
             # cleanup 轮转（回滚也清理，避免残留 .pre-rollback 越积越多）
-            keep = int(service.get("keep_count", 3))
+            keep = int(ctx.state.get("keep_count") or service.get("keep_count", 3))
             if service["deploy_type"] in ("jar", "static"):
                 rotate_dirs(settings.releases_dir / service["name"], keep, log)
             active_names = {s["name"] for s in settings.services}
@@ -374,34 +375,74 @@ class Runner:
 
     async def _run_deploy(self, deploy_id: str, service: dict, ctx, log, exec_sync,
                           cancel: threading.Event) -> Optional[str]:
-        # 1) checkout
-        await self._stage(deploy_id, "checkout", log, lambda: self._checkout(service, ctx, log, cancel))
+        """按服务的流水线节点逐段执行；没有配置节点时走按部署形态生成的默认链。"""
+        try:
+            stages = pipeline.normalize_stages(service)
+        except pipeline.PipelineError as exc:
+            raise RuntimeError(f"流水线配置不合法，发布已终止：{exc}") from exc
+
+        log(f"[pipeline] 本次流水线 {len(stages)} 个节点："
+            + " → ".join(pipeline.NODE_CATALOG[s['type']].label for s in stages))
+        for stage in stages:
+            handler = STAGE_HANDLERS.get(stage["type"])
+            if handler is None:
+                raise RuntimeError(f"节点 {stage['type']} 没有执行器")
+            await getattr(self, handler)(deploy_id, service, stage, ctx, log, exec_sync, cancel)
+
+        db.set_artifact(deploy_id, ctx.state.get("artifact") or ctx.version_dir.name)
+        return ctx.state.get("commit")
+
+    # ---- 节点执行器（全部复用既有原子动作） ----
+
+    async def _h_checkout(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                          exec_sync, cancel: threading.Event) -> None:
+        branch = str(stage["params"].get("branch") or "").strip()
+        if branch:
+            ctx.branch = branch
+        await self._stage(deploy_id, "checkout", log,
+                          lambda: self._checkout(service, ctx, log, cancel))
         commit = self._commit(ctx.repo_dir)
+        ctx.state["commit"] = commit
         prev = db.last_success_commit(service["name"], deploy_id)
         if prev and commit and prev == commit:
             log(f"[checkout] 注意：本次提交 {commit[:8]} 与上次成功发布相同，代码没有更新"
                 "（确认改动是否已推到平台配置的远端）")
         await events.publish(deploy_id, "commit", commit or "")
 
-        # 2) preflight
+    async def _h_preflight(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                           exec_sync, cancel: threading.Event) -> None:
         await self._preflight(deploy_id, service, ctx, log, exec_sync)
 
-        # 3) build
-        build = service.get("build", {}) or {}
-        if not build.get("skip", False):
-            await self._stage(deploy_id, "build", log,
-                              lambda: self._build(service, ctx, log, exec_sync, cancel))
-        else:
-            log("[build] 已配置 skip，跳过构建")
+    async def _h_build(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                       exec_sync, cancel: threading.Event) -> None:
+        svc = pipeline.apply_stage(getattr(ctx, "service", None) or service, stage)
+        build = svc.get("build") or {}
+        label = pipeline.NODE_CATALOG[stage["type"]].label
+        if build.get("skip") or not str(build.get("command") or "").strip():
+            log(f"[build] 「{label}」不产生构建命令，跳过")
+            return
+        await self._stage(deploy_id, "build", log,
+                          lambda: self._build(svc, ctx, log, exec_sync, cancel))
 
-        # 4) deploy
-        await self._deploy_stage(deploy_id, service, ctx, log, exec_sync)
+    async def _h_deploy(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                        exec_sync, cancel: threading.Event) -> None:
+        svc = pipeline.apply_stage(getattr(ctx, "service", None) or service, stage)
+        ctx.service = svc
+        await self._deploy_stage(deploy_id, svc, ctx, log, exec_sync)
 
-        # 5) healthcheck
-        await self._health_stage(deploy_id, service, ctx, log, exec_sync)
+    async def _h_health(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                        exec_sync, cancel: threading.Event) -> None:
+        svc = pipeline.apply_stage(getattr(ctx, "service", None) or service, stage)
+        ctx.service = svc
+        await self._health_stage(deploy_id, svc, ctx, log, exec_sync)
 
-        db.set_artifact(deploy_id, ctx.state.get("artifact") or ctx.version_dir.name)
-        return commit
+    async def _h_rotate(self, deploy_id: str, service: dict, stage: dict, ctx, log,
+                        exec_sync, cancel: threading.Event) -> None:
+        keep = int(stage["params"].get("keep_count") or 0)
+        if keep:
+            ctx.state["keep_count"] = keep
+        log(f"[cleanup] 历史产物保留 {keep or service.get('keep_count', 3)} 份，"
+            "在当前任务收尾时轮转")
 
     async def _run_rollback(self, deploy_id: str, service: dict, ctx, item: dict,
                             log, exec_sync, cancel: threading.Event) -> Optional[str]:
@@ -593,7 +634,7 @@ class Runner:
         cache_root = settings.workspace_dir / ".cache" / service["name"]
         build_cache.prepare(build, workdir, cache_root, log)
         log(f"[build] {cmd}  (cwd={workdir})")
-        rc = exec_sync(cmd, cwd=workdir)
+        rc = exec_sync(cmd, cwd=workdir, timeout=build.get("timeout_sec") or None)
         if rc != 0:
             raise RuntimeError(f"构建命令失败 (rc={rc})")
         build_cache.persist(build, workdir, cache_root, log)
@@ -680,3 +721,19 @@ class _CtxAdapter:
 
 
 runner = Runner()
+
+
+# 节点类型 → Runner 上的执行器方法名。节点目录是封闭集合，这里必须一一对应。
+STAGE_HANDLERS: dict[str, str] = {
+    "source.checkout": "_h_checkout",
+    "check.preflight": "_h_preflight",
+    "build.maven": "_h_build",
+    "build.npm": "_h_build",
+    "build.command": "_h_build",
+    "build.skip": "_h_build",
+    "deploy.jar": "_h_deploy",
+    "deploy.static": "_h_deploy",
+    "deploy.docker": "_h_deploy",
+    "check.health": "_h_health",
+    "housekeeping.rotate": "_h_rotate",
+}

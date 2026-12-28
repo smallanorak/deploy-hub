@@ -16,10 +16,11 @@ from typing import Any
 
 import yaml
 
+from . import pipeline
 from .settings import settings
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-DEPLOY_TYPES = ("jar", "static", "docker")
+DEPLOY_TYPES = pipeline.DEPLOY_TYPES
 STRATEGIES = ("copy", "symlink")
 BACKUP_KEEP = 10
 
@@ -73,9 +74,26 @@ def validate(svc: Any) -> dict[str, Any]:
              "name 必填，只允许小写字母、数字、点、下划线和短横线，且必须字母或数字开头")
     svc["name"] = name
 
+    # 流水线节点：显式 stages 优先，缺省时按部署形态生成（归档条目不做节点化处理）
+    stages_in = svc.get("stages")
+    if stages_in is not None:
+        _require(isinstance(stages_in, list), "stages 必须是节点列表（type / params）")
+    if stages_in and not svc.get("archived"):
+        derived = pipeline.deploy_type_of(stages_in)
+        if not svc.get("deploy_type") and derived:
+            svc["deploy_type"] = derived
+        problems = pipeline.validate_stages(stages_in, svc.get("deploy_type"))
+        errors = [p["message"] for p in problems if p["level"] == "error"]
+        _require(not errors, "流水线校验未通过：" + "；".join(errors))
+
     dtype = svc.get("deploy_type")
     _require(dtype in DEPLOY_TYPES,
              f"deploy_type 必须是 {' / '.join(DEPLOY_TYPES)} 之一，当前为 {dtype!r}")
+
+    # 节点参数是唯一事实来源：刷回旧字段，避免界面与 YAML 两处不一致
+    if not svc.get("archived"):
+        svc["stages"] = pipeline.normalize_stages(svc)
+        pipeline.sync_legacy_fields(svc)
 
     git = svc.get("git")
     if git is not None:
@@ -167,8 +185,21 @@ def parse_text(text: str) -> dict[str, Any]:
     return validate(data)
 
 
-# ---------------- 写 ----------------
+def parse_payload(body: dict[str, Any]) -> dict[str, Any]:
+    """把接口载荷转成一条服务配置：YAML 文本或 {service, stages} 表单二选一。"""
+    text = body.get("yaml")
+    service = body.get("service")
+    if service is not None:
+        _require(isinstance(service, dict), "service 必须是映射")
+        svc = dict(service)
+        if body.get("stages") is not None:
+            svc["stages"] = body["stages"]
+        return validate(svc)
+    _require(bool(str(text or "").strip()), "请求体需要 yaml 或 service 之一")
+    return parse_text(str(text))
 
+
+# ---------------- 写 ----------------
 def _backup(path: Path) -> None:
     if not path.exists():
         return
