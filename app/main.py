@@ -576,7 +576,10 @@ def service_detail(name: str, _: User = Depends(VIEWER)):
         raise HTTPException(422, f"该服务的流水线配置不合法：{exc}")
     safe["stages"] = explicit
     safe["effective_stages"] = effective
-    safe["stages_generated"] = not explicit
+    # 配置里存的 stages 总是规范化后的完整序列，光看有没有 stages 判断不出来源，
+    # 用 stages_source 记录：explicit=人编排的，generated=由部署形态生成的
+    source = safe.get("stages_source")
+    safe["stages_generated"] = (source == "generated") if source else (not explicit)
     return safe
 
 

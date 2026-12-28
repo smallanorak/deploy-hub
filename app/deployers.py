@@ -390,18 +390,38 @@ def deploy_static(ctx: DeployCtx) -> tuple[bool, str]:
             shutil.move(str(web_root), str(legacy))
             ctx.log(f"[static] 原实体目录已留存为 {legacy}")
         web_root.parent.mkdir(parents=True, exist_ok=True)
+        prev_target = None
+        if web_root.is_symlink():
+            try:
+                prev_target = str(web_root.resolve())
+            except OSError:
+                prev_target = None
         tmp_link = web_root.with_name(f"{web_root.name}.new")
         if tmp_link.is_symlink() or tmp_link.exists():
             tmp_link.unlink()
         os.symlink(str(ctx.version_dir), str(tmp_link))
         os.replace(str(tmp_link), str(web_root))
         ctx.log(f"[static] 软链已切换 {web_root} -> {ctx.version_dir.name}")
+        ctx.state["rollback"] = {"strategy": "symlink", "web_root": str(web_root),
+                                 "prev_target": prev_target or ""}
         removed = cleanup.prune_legacy_dirs(web_root, int(svc.get("keep_count", 3)), ctx.log)
         if removed:
             ctx.log(f"[static] 清理历史实体目录 {removed} 份")
         return True, f"静态文件已发布（{copied} 个文件，版本 {ctx.version_dir.name}）"
 
-    _swap_static_tree(ctx.version_dir, web_root, ctx.log)
+    # 部署后校验（健康检查 / 接口探活）失败时要能把站点切回上一版本，这里先记下旧位置
+    prev_target = None
+    if web_root.is_symlink():
+        try:
+            prev_target = str(web_root.resolve())
+        except OSError:
+            prev_target = None
+    elif web_root.is_dir():
+        prev_target = str(web_root)
+    backup = _swap_static_tree(ctx.version_dir, web_root, ctx.log)
+    ctx.state["rollback"] = {"strategy": "copy", "web_root": str(web_root),
+                             "backup": str(backup) if backup else "",
+                             "prev_target": prev_target}
     removed = cleanup.prune_legacy_dirs(web_root, int(svc.get("keep_count", 3)), ctx.log)
     if removed:
         ctx.log(f"[static] 清理历史目录 {removed} 份")
@@ -456,8 +476,50 @@ PREFLIGHT: dict[str, Callable[[DeployCtx], tuple[bool, str]]] = {
     "static": _preflight_static,
 }
 
+def rollback_static_latest(ctx: DeployCtx) -> tuple[bool, str]:
+    """部署后校验失败时把静态站切回上一版本。
+
+    软链形态把链接指回切换前的目标目录；复制形态把当前目录挪开、把 `.pre-rollback-*`
+    备份挪回来。两者都不再跑健康检查：校验本身已经失败，再等一遍只会重复等待。
+    """
+    info = dict((ctx.state or {}).get("rollback") or {})
+    if not info:
+        return False, "没有可用的回滚信息"
+    web_root = Path(info.get("web_root") or "")
+    if not info.get("web_root"):
+        return False, "静态站没有站点目录，无法回滚"
+    strategy = info.get("strategy") or "copy"
+
+    if strategy == "symlink":
+        prev_raw = str(info.get("prev_target") or "")
+        prev = Path(prev_raw) if prev_raw else None
+        if prev is None or not prev.is_dir():
+            return False, f"上一版本目录不可用：{prev_raw or '未记录'}"
+        tmp_link = web_root.with_name(f"{web_root.name}.new")
+        if tmp_link.is_symlink() or tmp_link.exists():
+            tmp_link.unlink()
+        os.symlink(str(prev), str(tmp_link))
+        os.replace(str(tmp_link), str(web_root))
+        ctx.log(f"[rollback] 软链已切回 {web_root} -> {prev.name}")
+        return True, f"已回滚到上一版本 {prev.name}"
+
+    backup_raw = str(info.get("backup") or "")
+    backup = Path(backup_raw) if backup_raw else None
+    if backup is None or not backup.is_dir():
+        return False, "没有上一版本的站点备份，无法回滚"
+    if web_root.is_symlink() or web_root.exists():
+        failed = _unique_sibling(web_root.with_name(
+            f"{web_root.name}.failed-{time.strftime('%Y%m%d%H%M%S')}"))
+        os.replace(str(web_root), str(failed))
+        ctx.log(f"[rollback] 失败版本目录留存为 {failed.name}")
+    os.replace(str(backup), str(web_root))
+    ctx.log(f"[rollback] 站点已切回上一版本 {backup.name}")
+    return True, "已回滚到上一版本站点目录"
+
+
 ROLLBACK: dict[str, Callable[[DeployCtx], tuple[bool, str]]] = {
     "jar": rollback,
+    "static": rollback_static_latest,
 }
 
 
@@ -543,7 +605,7 @@ def _legacy_name(web_root: Path) -> Path:
         web_root.with_name(f"{web_root.name}.pre-rollback-{time.strftime('%Y%m%d%H%M%S')}"))
 
 
-def _swap_static_tree(source_dir: Path, web_root: Path, log) -> None:
+def _swap_static_tree(source_dir: Path, web_root: Path, log) -> Path | None:
     """用 source_dir 整棵替换 web_root：先复制到同级临时目录，再两次 rename。
 
     直接往 web_root 里覆盖/先清空的话，中途失败会留下半个站点甚至空站；
@@ -557,12 +619,14 @@ def _swap_static_tree(source_dir: Path, web_root: Path, log) -> None:
     staging.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(str(source_dir), str(staging),
                     ignore=shutil.ignore_patterns(".meta.json"))
+    backup: Path | None = None
     if web_root.is_symlink() or web_root.exists():
         backup = _legacy_name(web_root)
         os.replace(str(web_root), str(backup))
         log(f"[static] 原目录留存为 {backup.name}")
     os.replace(str(staging), str(web_root))
     log(f"[static] 目录已切换 {web_root} <- {source_dir.name}")
+    return backup
 
 
 def _rollback_static_release(ctx: DeployCtx, info: dict) -> tuple[bool, str]:

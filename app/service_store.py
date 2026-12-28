@@ -55,7 +55,7 @@ def local_doc() -> dict[str, Any]:
 
 def as_yaml(svc: dict[str, Any]) -> str:
     """把一条服务配置导成可编辑的 YAML 文本（不含 env）。"""
-    safe = {k: v for k, v in svc.items() if k != "env"}
+    safe = {k: v for k, v in svc.items() if k not in ("env", "stages_source")}
     return yaml.safe_dump([safe], allow_unicode=True, sort_keys=False,
                           default_flow_style=False, width=200)
 
@@ -92,7 +92,13 @@ def validate(svc: Any) -> dict[str, Any]:
 
     # 节点参数是唯一事实来源：刷回旧字段，避免界面与 YAML 两处不一致
     if not svc.get("archived"):
+        # 记下来源：显式编排还是由部署形态生成，界面据此说明「这套节点从哪来的」。
+        # 来源可能已由 parse_payload 标好（校验会跑两遍，第二遍不能把 generated 改成 explicit）。
+        source = svc.get("stages_source")
+        if source not in ("explicit", "generated"):
+            source = "explicit" if stages_in else "generated"
         svc["stages"] = pipeline.normalize_stages(svc)
+        svc["stages_source"] = source
         pipeline.sync_legacy_fields(svc)
 
     git = svc.get("git")
@@ -194,6 +200,9 @@ def parse_payload(body: dict[str, Any]) -> dict[str, Any]:
         svc = dict(service)
         if body.get("stages") is not None:
             svc["stages"] = body["stages"]
+        # 在进入校验前就标明来源：validate 会被调用两次，靠它区分「人编排」和「按形态生成」
+        svc["stages_source"] = "explicit" if (body.get("stages") is not None
+                                             or svc.get("stages")) else "generated"
         return validate(svc)
     _require(bool(str(text or "").strip()), "请求体需要 yaml 或 service 之一")
     return parse_text(str(text))

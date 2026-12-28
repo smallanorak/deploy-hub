@@ -187,7 +187,7 @@ class ValidateCase(unittest.TestCase):
         ])
         self.assertTrue(any("没有参数" in m for m in msgs), msgs)
         msgs = self.errors([{"type": "source.checkout"}, {"type": "deploy.jar"},
-                            {"type": "notify.result"}])
+                            {"type": "notify.email"}])
         self.assertTrue(any("未知" in m for m in msgs), msgs)
 
     def test_required_and_ranges(self):
