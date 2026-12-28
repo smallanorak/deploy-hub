@@ -28,7 +28,7 @@ stages:                       # 可选；缺省时由部署形态生成默认链
   - type: source.checkout     # 节点类型，必须在节点目录内
     params: {}                # 节点参数；缺省即用 schema 默认值
   - type: build.maven
-    params: {goals: "clean package -DskipTests", jdk: "21"}
+    params: {goals: "clean package -DskipTests"}
 ```
 
 约束：
@@ -46,7 +46,6 @@ NODE_CATALOG: dict[str, NodeSpec] = {
     "check.preflight": NodeSpec(cat="校验", zone="pre", step="preflight", params=[]),
     "build.maven": NodeSpec(cat="构建", zone="build", step="build", params=[
         Param("goals", "构建目标", default="clean package -DskipTests", required=True, wide=True),
-        Param("jdk", "JDK", default="21", enum=("8", "11", "17", "21")),
     ]),
     "build.npm": NodeSpec(...),
     "build.command": NodeSpec(repeatable=True, params=[
@@ -57,17 +56,15 @@ NODE_CATALOG: dict[str, NodeSpec] = {
     "deploy.jar": NodeSpec(zone="deploy", step="deploy", deploy_type="jar", params=[
         Param("runtime", "托管方式", default="systemd", enum=("systemd", "nohup", "none")),
         Param("service_name", "unit / 进程名", required_when=lambda p: p.get("runtime") == "systemd"),
-        Param("artifact", "产物路径", required=True),
-        Param("port", "端口", kind="int", min=0, max=65535),
-        Param("start_timeout", "启动超时（秒）", default="60", kind="int", min=5, max=600),
+        Param("artifact", "产物路径", required=True, wide=True, path_like=True),
     ]),
     "deploy.static": NodeSpec(...),
     "deploy.docker": NodeSpec(...),
     "check.health": NodeSpec(zone="post", step="healthcheck", params=[
         Param("url", "探活地址", required=False, pattern=r"^https?://"),
         Param("expect_status", "期望状态码", default="200", kind="int"),
-        Param("timeout_sec", "单次超时（秒）", default="90", kind="int"),
-        Param("retries", "重试次数", default="3", kind="int", min=0, max=10),
+        Param("timeout_sec", "总超时（秒）", default="90", kind="int", min=5, max=1800),
+        Param("interval_sec", "探测间隔（秒）", default="5", kind="int", min=1, max=60),
     ]),
     "housekeeping.rotate": NodeSpec(zone="last", step="cleanup", params=[
         Param("keep_count", "保留份数", default="5", kind="int", min=1, max=50),

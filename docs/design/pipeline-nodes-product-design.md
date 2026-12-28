@@ -60,7 +60,7 @@
 
 | 入口 | 用途 | 与节点模型的关系 |
 | --- | --- | --- |
-| 新增服务向导（新） | 主路径：三步配完一个服务 | 第 2 步即节点编排器 |
+| 新增服务向导（新） | 主路径：两步配完一个服务（原设计三步，本期收敛） | 第 2 步即节点编排器 |
 | 编辑服务（改造） | 改参数、调节点 | 直接进节点编排器 |
 | 高级 YAML 模式（保留） | 批量粘贴、临时排障 | 保存时解析成节点序列；解析不了就留在 YAML 模式 |
 
@@ -73,11 +73,11 @@
 | 类目 | 节点 | 关键参数 | 说明 |
 | --- | --- | --- | --- |
 | 源码 | `source.checkout` 拉取代码 | branch（可选，默认服务分支） | 必须是第一个节点 |
-| 构建 | `build.maven` Maven 构建 | goals、profile、jdk | 默认 `clean package -DskipTests` |
+| 构建 | `build.maven` Maven 构建 | goals | 默认 `clean package -DskipTests` |
 | 构建 | `build.npm` 前端构建 | 包管理器、构建命令、产物目录 | npm / pnpm / yarn |
 | 构建 | `build.command` 自定义构建 | command、超时秒数 | 给非标准工程留的口子 |
 | 构建 | `build.skip` 跳过构建 | — | 产物已在仓库里时用 |
-| 部署 | `deploy.jar` 部署 jar | 托管方式、unit 名、产物路径、端口、启动超时 | systemd / nohup / 只落包 |
+| 部署 | `deploy.jar` 部署 jar | 托管方式、unit 名、产物路径 | systemd / nohup / 只落包 |
 | 部署 | `deploy.static` 发布静态站 | 产物目录、站点根目录、落地方式 | copy / symlink |
 | 部署 | `deploy.docker` 更新容器 | compose 文件、启动命令 | 对应现有 docker 部署 |
 | 校验 | `check.preflight` 发布前预检 | — | 端口占用、目录可写、unit 存在 |
@@ -121,20 +121,20 @@ P1 候选（本期在节点库里以「即将支持」显示，不可添加）�
     - type: source.checkout
     - type: check.preflight
     - type: build.maven
-      params: {goals: clean package -DskipTests, jdk: "21"}
+      params: {goals: clean package -DskipTests}
     - type: deploy.jar
       params: {runtime: systemd, service_name: lite-erp,
-               artifact: target/lite-erp.jar, port: 8080, start_timeout: 60}
+               artifact: target/lite-erp.jar}
     - type: check.health
       params: {url: http://127.0.0.1:8080/actuator/health, expect_status: 200,
-               timeout_sec: 90, retries: 3}
+               timeout_sec: 90, interval_sec: 5}
     - type: housekeeping.rotate
       params: {keep_count: 5}
 ```
 
 ## 4. 交互设计
 
-### 4.1 新增服务：三步向导
+### 4.1 新增服务：两步向导
 
 弹窗从「一个大文本框」变成带步骤条的向导，宽度 920px（现有弹窗 720px 放不下编排器）。
 

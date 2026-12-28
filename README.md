@@ -5,7 +5,7 @@
 `Python 3.10+` · `FastAPI` · `SQLite` · `原生单页前端（无构建链）` · `MIT`
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![version](https://img.shields.io/badge/version-0.5.0-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.6.0-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab)](requirements.txt)
 [![Stars](https://img.shields.io/github/stars/smallanorak/deploy-hub?style=social)](https://github.com/smallanorak/deploy-hub/stargazers)
 
@@ -32,6 +32,21 @@ deploy-hub 只做这件事：单个 FastAPI 进程 + SQLite，子进程串行跑
 <img src="docs/images/console-narrow.png" width="380" alt="窄视口下的服务列表">
 
 每一行先说清「线上是什么」：当前版本、最近一次结果与相对时间、与远端差几个提交。点「发布」先算一遍变更——几个提交、改了哪些文件、增删多少行，取不到就直说原因，不挡发布。
+
+### 新增服务：不用写 YAML，按节点配流水线
+
+点「新增服务」是两步：先填基本信息（名称、分组、端口、Git、分支、归档）与部署形态，再到节点编排器里按顺序摆节点——左边点一下就插到合法位置，右边实时给出生成的配置与校验结果。
+
+| 第 1 步：基本信息与部署形态 | 第 2 步：节点编排，右侧实时校验 |
+| --- | --- |
+| ![基本信息](docs/images/console-new-service.png) | ![节点编排](docs/images/console-pipeline-editor.png) |
+
+节点库 11 个：拉取代码、发布前预检、Maven / 前端 / 自定义命令 / 跳过构建、部署 jar / 静态站 / 容器、健康检查、轮转历史产物。顺序规则由服务端把关（首节点必是拉取代码、部署节点有且只有一个、构建在部署之前、收尾在最后），问题带「第 N 个节点」定位。切部署形态会换掉默认流水线；老服务打开时按配置自动生成默认链，改动一次即落成显式节点。懂 YAML 的可以点「高级 YAML」直连文本模式，两种视图可来回切换。
+
+窄视口下三栏收成一列，节点卡片与生成配置上下排布：
+
+<img src="docs/images/console-pipeline-narrow.png" width="380" alt="窄视口下的节点编排器">
+
 
 ## 为什么是它
 
@@ -87,6 +102,7 @@ jar 写包用「同目录临时文件 + `os.replace`」，因此即使目标文�
 | --- | --- |
 | 三种部署形态 | `jar`（systemd / nohup）、`docker`（compose）、`static`（版本目录 + 原子软链，回滚零拷贝） |
 | 服务配置化 | git 地址与分支、构建命令、产物路径、端口、保留份数、健康检查、分组、并发权重 |
+| 节点化流水线 | 新增/编辑服务按节点配流水线（11 个内置节点），顺序与参数由服务端校验，生成配置与 YAML 模式双向切换 |
 | 队列与并发 | 默认单任务串行；`max_parallel` + `weight` 控制「重构建不同时跑」；同服务同提交去重；排队可撤销 |
 | 自动发布 | GitHub / Gitee / GitLab / 通用 webhook，各自签名头、分支 glob、路径过滤、IP 白名单 |
 | 预检与原子落包 | 权限、磁盘、systemd 单元、产物存在性先查；写包不留半包 |
