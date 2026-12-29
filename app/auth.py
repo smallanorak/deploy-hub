@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hmac
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -91,9 +92,16 @@ def users() -> list[dict]:
     return out
 
 
+def allow_anon() -> bool:
+    """显式放开匿名 admin 的开关：仅本地开发/内网自用场景主动设置 DEPLOY_HUB_ALLOW_ANON=1。"""
+    return os.environ.get("DEPLOY_HUB_ALLOW_ANON", "").strip().lower() in ("1", "true", "yes")
+
+
 def auth_required() -> bool:
-    # 库里已有账号（账号密码登录通道）时同样要鉴权，不能因为没配 env 令牌就放开
-    return bool(settings.token) or bool(users()) or user_store.login_enabled()
+    # 默认 fail-closed：未配置任何凭据时也要求鉴权（/api 均 401），避免漏配凭据直接裸奔成匿名 admin；
+    # 只有显式设置 DEPLOY_HUB_ALLOW_ANON=1 才放行为匿名 admin。
+    has_credential = bool(settings.token) or bool(users()) or user_store.login_enabled()
+    return has_credential or not allow_anon()
 
 
 def _match(token: str) -> User | None:

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -30,17 +31,40 @@ class AuthCase(unittest.TestCase):
         settings.raw = {"server": {"users": [{"name": "ops", "token": "t1", "role": "operator"}]}}
         self.assertTrue(auth.auth_required())
 
-    def test_nothing_configured_is_open(self):
-        """三个入口都没配置时才放开：显式打桩库内账号探测，避免本地开发库有账号时误判。"""
+    def test_nothing_configured_is_closed_by_default(self):
+        """fail-closed：三个入口都没配置且未显式放开时，仍要求鉴权，匿名请求被 401 拒绝。"""
         settings.token = ""
         settings.raw = {"server": {}}
         orig = auth.user_store.login_enabled
         auth.user_store.login_enabled = lambda: False
+        orig_env = os.environ.pop("DEPLOY_HUB_ALLOW_ANON", None)
         try:
-            self.assertFalse(auth.auth_required())
-            self.assertEqual(auth.resolve(_Req("")).role, "admin")
+            self.assertTrue(auth.auth_required())
+            with self.assertRaises(HTTPException) as ctx:
+                auth.resolve(_Req(""))
+            self.assertEqual(ctx.exception.status_code, 401)
         finally:
             auth.user_store.login_enabled = orig
+            if orig_env is not None:
+                os.environ["DEPLOY_HUB_ALLOW_ANON"] = orig_env
+
+    def test_allow_anon_env_opens_anonymous_admin(self):
+        """本地开发显式设置 DEPLOY_HUB_ALLOW_ANON=1 时才恢复匿名 admin。"""
+        settings.token = ""
+        settings.raw = {"server": {}}
+        orig = auth.user_store.login_enabled
+        auth.user_store.login_enabled = lambda: False
+        orig_env = os.environ.get("DEPLOY_HUB_ALLOW_ANON")
+        os.environ["DEPLOY_HUB_ALLOW_ANON"] = "1"
+        try:
+            self.assertFalse(auth.auth_required())
+            self.assertEqual(auth.resolve(_Req("")).name, "anonymous")
+        finally:
+            auth.user_store.login_enabled = orig
+            if orig_env is None:
+                os.environ.pop("DEPLOY_HUB_ALLOW_ANON", None)
+            else:
+                os.environ["DEPLOY_HUB_ALLOW_ANON"] = orig_env
 
     def test_db_accounts_alone_still_requires_auth(self):
         """库里有账号密码用户（未配 env 令牌与 users）时同样要鉴权。"""

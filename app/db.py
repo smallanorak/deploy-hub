@@ -26,8 +26,18 @@ _EXTRA_COLS = {
 }
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """让 `with _conn() as c:` 在提交/回滚后顺带关闭连接，避免每次调用都留一个未关闭的 sqlite 句柄。"""
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 def _conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(_db_path, check_same_thread=False, timeout=10)
+    conn = sqlite3.connect(_db_path, check_same_thread=False, timeout=10, factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
     # WAL：发布线程写日志/步骤的同时接口在查列表，读写不互相阻塞；
     # busy_timeout 兜住极短的重叠写，避免偶发 "database is locked"
