@@ -161,6 +161,12 @@ tests/    # 全链路冒烟 + 轮转/队列/回滚/webhook 单测
 
 </div>
 
+## 联系与咨询
+
+- 联系邮箱：[cxb_work@aliyun.com](mailto:cxb_work@aliyun.com)
+- 可承接：软件定制、运维托管、生产问题排查
+- 了解更多：[smallanorak.github.io](https://smallanorak.github.io/)
+
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
